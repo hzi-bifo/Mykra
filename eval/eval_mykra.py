@@ -183,7 +183,10 @@ class TorchLlamaRunner:
         if device_str == "auto":
             device_str = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device_str)
-        self.dtype = torch.bfloat16 if (self.device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
+        if self.device.type == "cuda":
+            self.dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        else:
+            self.dtype = torch.float32
 
         self.cfg = cfg
         self.num_layers = int(cfg["num_hidden_layers"])

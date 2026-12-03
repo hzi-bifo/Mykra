@@ -2,7 +2,9 @@
 
 Data preparation, reference k-mer filtering, benchmarking, training, and inference stack for **Mykra-3B**, a **3B Single-Nucleotide Metagenomic Foundation Model** trained with **NVIDIA Megatron-LM / Megatron-Core** (pure BF16 on A100, Distributed Optimizer / FSDP2, intra-node `CP=4` RoPE context extension to 64k–128k bp).
 
-> **Starting on our local single-A100 cluster?** Follow **[docs/HANDOFF_SINGLE_A100.md](docs/HANDOFF_SINGLE_A100.md)** for the step-by-step handoff checklist (eukaryotic-virus DB download, tokenization/filtering speed benchmark, single-A100 Megatron run, TensorBoard, and BF16 export).
+> **Local GPU cluster handoff guides:**
+> - **Only a Tesla T4 (16 GB) free right now?** Follow **[docs/HANDOFF_TESLA_T4.md](docs/HANDOFF_TESLA_T4.md)** (automatic FP16 + `125m`/`350m` full-stack verification).
+> - **Testing on an NVIDIA A100?** Follow **[docs/HANDOFF_SINGLE_A100.md](docs/HANDOFF_SINGLE_A100.md)** (BF16 + `350m`/`1b`/`3b` throughput & VRAM verification).
 
 Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, `.bgz`) directly into Megatron-Core's memory-mapped **`MMapIndexedDataset`** format (`.bin` + `.idx`) using `uint8` tokens (1 byte/bp), with optional on-the-fly **FracMinHash canonical $k$-mer set-containment filtering** against BOTH a pre-built reference exclusion index (`.kidx`) and a live **lock-free cache-blocked Bloom filter (`--skip-similar-sequences`)** for streaming near-duplicate contig dereplication.
 
@@ -12,6 +14,7 @@ Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, 
 Mykra/
 ├── environment.yml                # Conda-forge spec (Python 3.11, Rust, NCBI datasets, TensorBoard)
 ├── docs/
+│   ├── HANDOFF_TESLA_T4.md        # Pre-cluster full-stack verification guide for a single 16 GB Tesla T4
 │   ├── HANDOFF_SINGLE_A100.md     # Team handoff guide for local single-A100 cluster & speed benchmarks
 │   ├── HOLDOUT_BENCHMARK.md       # 36-genome stratified holdout benchmark, exclude_all.kidx & live val loss
 │   ├── FIRST_WEEK_TRY_OUT.md      # Week-1 Mykra-350M ablations (N-gap split, SPIRE taxonomy tokens, Bloom sweep)

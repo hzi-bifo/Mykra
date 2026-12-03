@@ -39,10 +39,14 @@ if [[ -z "${MODEL_SIZE:-}" ]]; then
   fi
   if (( GPU_MEM_MB >= 70000 || NPROC_PER_NODE >= 4 )); then
     MODEL_SIZE="3b"
-    echo "[local-a100] Detected ${NPROC_PER_NODE}x ${GPU_MEM_MB} MiB GPU(s) -> testing full MODEL_SIZE=3b"
+    echo "[local-gpu] Detected ${NPROC_PER_NODE}x ${GPU_MEM_MB} MiB GPU(s) -> testing full MODEL_SIZE=3b"
+  elif (( GPU_MEM_MB <= 20000 )); then
+    MODEL_SIZE="125m"
+    export SEQ_LENGTH="${SEQ_LENGTH:-2048}"
+    echo "[local-gpu] Detected <=20 GiB GPU (${GPU_MEM_MB} MiB, e.g. Tesla T4) -> defaulting to MODEL_SIZE=125m, SEQ_LENGTH=${SEQ_LENGTH} (override with MODEL_SIZE=350m)"
   else
     MODEL_SIZE="350m"
-    echo "[local-a100] Detected ${NPROC_PER_NODE}x ${GPU_MEM_MB} MiB GPU -> defaulting to MODEL_SIZE=350m for 1x A100 40GB (override with MODEL_SIZE=1b or 3b)"
+    echo "[local-gpu] Detected ${NPROC_PER_NODE}x ${GPU_MEM_MB} MiB GPU -> defaulting to MODEL_SIZE=350m for 1x A100 40GB (override with MODEL_SIZE=1b or 3b)"
   fi
 fi
 

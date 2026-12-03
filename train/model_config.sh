@@ -47,7 +47,7 @@ case "${MODEL_SIZE}" in
     DEFAULT_MIN_LR="4.0e-5"
     ;;
   350m)
-    # ~350M params (fast single A100 40GB end-to-end smoke test)
+    # ~350M params (fast single A100 40GB or 16GB T4 @ 2k smoke test)
     NUM_LAYERS=16
     HIDDEN_SIZE=1280
     FFN_HIDDEN_SIZE=3584
@@ -56,8 +56,18 @@ case "${MODEL_SIZE}" in
     DEFAULT_LR="5.0e-4"
     DEFAULT_MIN_LR="5.0e-5"
     ;;
+  125m)
+    # ~85M params (ultra-fast smoke test for 16GB Tesla T4 / V100; ~2.5 GB VRAM total)
+    NUM_LAYERS=12
+    HIDDEN_SIZE=768
+    FFN_HIDDEN_SIZE=2048
+    NUM_ATTENTION_HEADS=12
+    NUM_QUERY_GROUPS=4       # 3:1 GQA (head_dim=64), mirrors Mykra-3B GQA ratio
+    DEFAULT_LR="6.0e-4"
+    DEFAULT_MIN_LR="6.0e-5"
+    ;;
   *)
-    echo "Error: Unknown MODEL_SIZE='${MODEL_SIZE}' (expected 3b, 1b, or 350m)" >&2
+    echo "Error: Unknown MODEL_SIZE='${MODEL_SIZE}' (expected 3b, 1b, 350m, or 125m)" >&2
     exit 1
     ;;
 esac
@@ -161,12 +171,39 @@ if [[ -z "${NULL_VOCAB_SIZE:-}" ]]; then
   fi
 fi
 
+# Detect precision (PRECISION=auto|bf16|fp16):
+# - Ampere+ GPUs (A100/H100, compute capability >= 8.0) and offline HPC login nodes use BF16 (`--bf16`).
+# - Pre-Ampere GPUs (e.g. Tesla T4 CC 7.5, V100 CC 7.0) lack hardware BF16 & FlashAttention-2,
+#   so PRECISION=auto switches cleanly to `--fp16` + PyTorch SDPA (`--transformer-impl local`).
+PRECISION="${PRECISION:-auto}"
+if [[ "${PRECISION}" == "bf16" || "${PRECISION}" == "fp16" ]]; then
+  EFFECTIVE_PRECISION="${PRECISION}"
+else
+  EFFECTIVE_PRECISION="bf16"
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    GPU_CC_MAJOR="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | cut -d. -f1 | tr -d '[:space:]' || true)"
+    if [[ "${GPU_CC_MAJOR}" =~ ^[0-9]+$ ]] && (( GPU_CC_MAJOR < 8 )); then
+      EFFECTIVE_PRECISION="fp16"
+    fi
+  fi
+fi
+
 # Auto-detect whether TransformerEngine / Apex / flash_attn are available:
-# - Inside NGC Apptainer containers (`CONTAINER_IMAGE` set), all fused CUDA extensions exist.
+# - Pre-Ampere (`EFFECTIVE_PRECISION=fp16`, e.g. Tesla T4 SM75) MUST use `--transformer-impl local`
+#   + `--attention-backend auto` because FlashAttention-2 & TransformerEngine require SM80+.
+# - Inside NGC Apptainer containers on Ampere+ (`CONTAINER_IMAGE` set), all fused CUDA extensions exist.
 # - In bare-host / Conda environments (`setup_conda_local.sh`), fall back cleanly to Megatron's
 #   native PyTorch layers + PyTorch SDPA if `transformer_engine` / `flash_attn` are not installed.
 KERNEL_BACKEND_ARGS=()
-if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
+if [[ "${EFFECTIVE_PRECISION}" == "fp16" ]]; then
+  KERNEL_BACKEND_ARGS+=(
+    --transformer-impl local
+    --no-rope-fusion
+    --no-masked-softmax-fusion
+    --no-gradient-accumulation-fusion
+    --attention-backend auto
+  )
+elif [[ -n "${CONTAINER_IMAGE:-}" ]]; then
   KERNEL_BACKEND_ARGS+=(--attention-backend flash)
 else
   if python3 -c "import transformer_engine, apex" >/dev/null 2>&1; then
@@ -268,12 +305,18 @@ elif [[ -n "${DATA_CACHE_DIR:-}" ]]; then
   DATA_ARGS+=(--data-cache-path "${DATA_CACHE_DIR}")
 fi
 
-# Pure BF16 (A100-native, no FP8) + Distributed Optimizer or PyTorch FSDP2
+if [[ "${EFFECTIVE_PRECISION}" == "fp16" ]]; then
+  PRECISION_FLAG="--fp16"
+else
+  PRECISION_FLAG="--bf16"
+fi
+
+# Pure BF16 on Ampere+ (A100), automatic FP16 fallback on Pre-Ampere (Tesla T4)
 PARALLEL_ARGS=(
   --tensor-model-parallel-size "${TP_SIZE}"
   --pipeline-model-parallel-size "${PP_SIZE}"
   --context-parallel-size "${CP_SIZE}"
-  --bf16
+  "${PRECISION_FLAG}"
   --distributed-timeout-minutes 30
 )
 

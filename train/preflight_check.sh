@@ -248,21 +248,27 @@ fi
 # ------------------------------------------------------------------------------
 echo "[5/5] GPU / Container runtime probe..."
 if [[ "${CHECK_GPU}" == "1" ]]; then
-  PY_PROBE='
+  PY_PROBE="
 import torch
-assert torch.cuda.is_available(), "CUDA not available!"
+assert torch.cuda.is_available(), 'CUDA not available!'
 n = torch.cuda.device_count()
 name = torch.cuda.get_device_name(0)
+cc = torch.cuda.get_device_capability(0)
 bf16 = torch.cuda.is_bf16_supported()
-print(f"  [PASS] PyTorch {torch.__version__}, CUDA {torch.version.cuda}, {n}x {name}, bf16_supported={bf16}")
-assert bf16, "BF16 not supported on this GPU!"
-for mod in ("megatron.core", "transformer_engine", "flash_attn"):
+prec = '${EFFECTIVE_PRECISION}'
+print(f'  [PASS] PyTorch {torch.__version__}, CUDA {torch.version.cuda}, {n}x {name} (CC {cc[0]}.{cc[1]}), bf16_supported={bf16}, active_precision={prec}')
+if prec == 'bf16':
+    assert bf16 and cc[0] >= 8, f'BF16 requested on pre-Ampere GPU {name} (CC {cc[0]}.{cc[1]}); set PRECISION=fp16 or PRECISION=auto!'
+else:
+    assert cc[0] >= 7, f'GPU {name} (CC {cc[0]}.{cc[1]}) too old for FP16 Tensor Cores!'
+    print('  [PASS] Pre-Ampere GPU (e.g. Tesla T4) verified in FP16 Tensor Core + PyTorch SDPA mode')
+for mod in ('megatron.core', 'transformer_engine', 'flash_attn'):
     try:
         __import__(mod)
-        print(f"  [PASS] Imported {mod}")
+        print(f'  [PASS] Imported {mod}')
     except Exception as e:
-        print(f"  [WARN] Could not import {mod}: {e}")
-'
+        print(f'  [WARN] Could not import {mod} (optional in local/T4 mode): {e}')
+"
   if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
     if ! apptainer exec --nv --env PYTHONPATH="${MEGATRON_DIR:-}:${PYTHONPATH:-}" "${CONTAINER_IMAGE}" python3 -c "${PY_PROBE}"; then
       fail "Container GPU probe failed"

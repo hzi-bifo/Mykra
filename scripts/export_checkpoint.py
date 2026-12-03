@@ -57,6 +57,14 @@ MODEL_PRESETS: Dict[str, Dict[str, int]] = {
         "num_query_groups": 5,
         "vocab_size": 512,
     },
+    "125m": {
+        "num_layers": 12,
+        "hidden_size": 768,
+        "ffn_hidden_size": 2048,
+        "num_attention_heads": 12,
+        "num_query_groups": 4,
+        "vocab_size": 512,
+    },
     "tiny": {
         "num_layers": 2,
         "hidden_size": 128,
