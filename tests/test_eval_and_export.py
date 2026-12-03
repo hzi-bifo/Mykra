@@ -2,7 +2,7 @@
 """End-to-end tests for:
   1. `--data-cache-path`, `scripts/prep_juwels.sbatch` (8k & 64k long-contig shards), and `scripts/build_data_blend.py`
   2. `scripts/export_checkpoint.py` (Megatron GQA + SwiGLU -> LlamaForCausalLM BF16 SafeTensors, both indexed & stacked layers)
-  3. `eval/eval_meta_evo.py` (`perplexity` with biosafety gap, `zero-shot-cds` AUROC, `embed`, and `generate`)
+  3. `eval/eval_mykra.py` (`perplexity` with biosafety gap, `zero-shot-cds` AUROC, `embed`, and `generate`)
 """
 
 from __future__ import annotations
@@ -152,7 +152,7 @@ def test_export_and_eval_suite() -> None:
         assert loaded["model.layers.0.self_attn.k_proj.weight"].shape == (64, 128)
         assert loaded["model.layers.0.mlp.gate_proj.weight"].shape == (256, 128)
 
-        # 3. Test `eval_meta_evo.py perplexity` with prokaryotic + eukaryotic virus panels
+        # 3. Test `eval_mykra.py perplexity` with prokaryotic + eukaryotic virus panels
         bact_fa = tmp / "bact.fa"
         euk_fa = tmp / "euk.fa"
         bact_fa.write_text(">b1\nATGCGTACGTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAG\n", encoding="utf-8")
@@ -160,7 +160,7 @@ def test_export_and_eval_suite() -> None:
         ppl_dir = tmp / "eval_ppl"
         run_cmd([
             sys.executable,
-            str(REPO_DIR / "eval/eval_meta_evo.py"),
+            str(REPO_DIR / "eval/eval_mykra.py"),
             "perplexity",
             "--model-dir", str(model_dir),
             "--numpy",
@@ -172,7 +172,7 @@ def test_export_and_eval_suite() -> None:
         assert len(ppl_json["clades"]) == 2
         assert "euk_vs_prok_ppl_ratio" in ppl_json["biosafety_gap"]
 
-        # 4. Test `eval_meta_evo.py zero-shot-cds`
+        # 4. Test `eval_mykra.py zero-shot-cds`
         cds_fa = tmp / "cds.fa"
         # Codons include TAT (Tyr -> TAC syn, TAA/TAG stop) & TGG/TCA (Ser -> TCT syn, TAA/TGA stop)
         cds_seq = "ATG" + ("GCTTATTCACAGGAATAC" * 4) + "TAA"
@@ -180,7 +180,7 @@ def test_export_and_eval_suite() -> None:
         cds_dir = tmp / "eval_cds"
         run_cmd([
             sys.executable,
-            str(REPO_DIR / "eval/eval_meta_evo.py"),
+            str(REPO_DIR / "eval/eval_mykra.py"),
             "zero-shot-cds",
             "--model-dir", str(model_dir),
             "--numpy",
@@ -191,11 +191,11 @@ def test_export_and_eval_suite() -> None:
         assert cds_json["genes_evaluated"] == 2
         assert 0.0 <= cds_json["synonymous_vs_stop_auroc"] <= 1.0
 
-        # 5. Test `eval_meta_evo.py embed` and `generate`
+        # 5. Test `eval_mykra.py embed` and `generate`
         emb_npz = tmp / "emb.npz"
         run_cmd([
             sys.executable,
-            str(REPO_DIR / "eval/eval_meta_evo.py"),
+            str(REPO_DIR / "eval/eval_mykra.py"),
             "embed",
             "--model-dir", str(model_dir),
             "--numpy",
@@ -208,7 +208,7 @@ def test_export_and_eval_suite() -> None:
         gen_fa = tmp / "gen.fa"
         gen_res = run_cmd([
             sys.executable,
-            str(REPO_DIR / "eval/eval_meta_evo.py"),
+            str(REPO_DIR / "eval/eval_mykra.py"),
             "generate",
             "--model-dir", str(model_dir),
             "--numpy",

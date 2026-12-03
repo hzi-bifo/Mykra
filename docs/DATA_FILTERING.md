@@ -1,6 +1,6 @@
-# Meta-Evo Data Filtering & Quality Control Pipeline
+# Mykra Data Filtering & Quality Control Pipeline
 
-This document describes **what** reference sequences are excluded during Meta-Evo training shard construction, **how** the streaming filtering pipeline operates step-by-step, and **which parameters** govern each quality-control and containment stage.
+This document describes **what** reference sequences are excluded during Mykra training shard construction, **how** the streaming filtering pipeline operates step-by-step, and **which parameters** govern each quality-control and containment stage.
 
 ---
 
@@ -13,7 +13,7 @@ This document describes **what** reference sequences are excluded during Meta-Ev
     ```
     *(A zero-dependency `--backend virushostdb-refseq` fallback is also provided, cross-referencing GenomeNet Virus-Host DB `virushostdb.tsv` against NCBI RefSeq `viral.*.1.genomic.fna.gz` shards and filtering strictly to `Eukaryota` hosts.)*
   - Covers ~10,000–12,000 complete reference viral genomes (~200–350 Mbp raw sequence), logged with SHA-256 checksums in `download_manifest.json`.
-  - Multiple `.kidx` indices (for example, `eukaryotic_viruses.kidx` + human/host decontamination `GRCh38` + benchmark holdout genomes) can be combined losslessly via `meta-evo-prep merge-ref`.
+  - Multiple `.kidx` indices (for example, `eukaryotic_viruses.kidx` + human/host decontamination `GRCh38` + benchmark holdout genomes) can be combined losslessly via `mykra-prep merge-ref`.
 - **Retained Metagenomic Diversity:**
   - **Bacteriophages** (*Bacteria*-infecting viruses), **archaeal viruses** (*Archaea*-infecting viruses), and **prokaryotic / environmental metagenomic contigs** are *not* included in the exclusion index and remain intact in the training shards.
 
@@ -21,7 +21,7 @@ This document describes **what** reference sequences are excluded during Meta-Ev
 
 ## 2. How the Filtering Pipeline Works (Step-by-Step)
 
-Implemented bit-for-bit identically in [`rust/src/main.rs`](../rust/src/main.rs) and [`python/meta_evo_prep.py`](../python/meta_evo_prep.py), every FASTA record is streamed and screened **per chunk** before anything is written to Megatron `.bin`/`.idx`:
+Implemented bit-for-bit identically in [`rust/src/main.rs`](../rust/src/main.rs) and [`python/mykra_prep.py`](../python/mykra_prep.py), every FASTA record is streamed and screened **per chunk** before anything is written to Megatron `.bin`/`.idx`:
 
 ```mermaid
 flowchart TD

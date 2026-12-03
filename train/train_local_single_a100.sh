@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Meta-Evo Local Single/Multi-A100 Smoke Test & Architecture Verification Script
+# Mykra Local Single/Multi-A100 Smoke Test & Architecture Verification Script
 #
 # Runs the exact same Megatron-Core `pretrain_gpt.py` + `model_config.sh` +
 # `.bin`/`.idx` dataloader on a local A100 server (1, 2, or 4 GPUs; 40 GB or 80 GB).
 #
 # If DATA_PATH is omitted, automatically generates a small synthetic metagenome
-# `.bin`/`.idx` dataset with `meta-evo-prep` so you can test end-to-end immediately.
+# `.bin`/`.idx` dataset with `mykra-prep` so you can test end-to-end immediately.
 #
 # Examples:
 #   # 1. Single A100 (bare host / Conda / inside running NGC Docker container):
@@ -102,13 +102,13 @@ PY
     if [[ -n "${REF_INDEX:-}" && -f "${REF_INDEX}" ]]; then
       EXTRA_PREP+=(--ref-index "${REF_INDEX}" --max-ref-containment "${MAX_REF_CONTAINMENT:-0.05}")
     fi
-    if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
-      "${REPO_DIR}/rust/target/release/meta-evo-prep" prepare \
+    if [[ -x "${REPO_DIR}/rust/target/release/mykra-prep" ]]; then
+      "${REPO_DIR}/rust/target/release/mykra-prep" prepare \
         --input "${SYNTH_FA}" --output-prefix "${SYNTH_PREFIX}" \
         --chunk-size 8192 --exact-chunk-tokens \
         ${EXTRA_PREP[@]+"${EXTRA_PREP[@]}"} --threads 4
     else
-      python3 "${REPO_DIR}/python/meta_evo_prep.py" prepare \
+      python3 "${REPO_DIR}/python/mykra_prep.py" prepare \
         --input "${SYNTH_FA}" --output-prefix "${SYNTH_PREFIX}" \
         --chunk-size 8192 --exact-chunk-tokens \
         ${EXTRA_PREP[@]+"${EXTRA_PREP[@]}"} --threads 4
@@ -132,7 +132,7 @@ export CUDA_DEVICE_MAX_CONNECTIONS=1
 export MASTER_PORT="${MASTER_PORT:-29501}"
 
 echo "=========================================================================="
-echo "Meta-Evo Local A100 Smoke Test (${NPROC_PER_NODE} GPU(s))"
+echo "Mykra Local A100 Smoke Test (${NPROC_PER_NODE} GPU(s))"
 echo "  MODEL_SIZE=${MODEL_SIZE} | STAGE=${STAGE} | SEQ_LENGTH=${SEQ_LENGTH} | CP=${CP_SIZE} | LR=${LR}"
 echo "  MBS=${MICRO_BATCH_SIZE} | GBS=${GLOBAL_BATCH_SIZE} | ITERS=${TRAIN_ITERS}"
 echo "  DATA_PATH=${DATA_PATH}"

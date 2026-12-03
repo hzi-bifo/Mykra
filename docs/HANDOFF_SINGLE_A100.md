@@ -70,7 +70,7 @@ python3 scripts/download_euk_viruses.py \
 Verify the built index and provenance manifest:
 
 ```bash
-./rust/target/release/meta-evo-prep inspect-ref ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx
+./rust/target/release/mykra-prep inspect-ref ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx
 cat ref_db/eukaryotic_viruses/download_manifest.json
 ```
 
@@ -103,7 +103,7 @@ THREADS=16 bash scripts/benchmark_prep_local.sh
 [scripts/benchmark_prep_local.sh](../scripts/benchmark_prep_local.sh) saves the Bloom filter snapshot to `local_prep_benchmark/shards/dedup_state.bf`. You can verify cross-wave dereplication (`--load-dedup-bloom`) with a one-second dry check—re-running on the same input reloads `dedup_state.bf` so every previously kept prokaryotic chunk is immediately flagged as `DropSim`:
 
 ```bash
-./rust/target/release/meta-evo-prep prepare \
+./rust/target/release/mykra-prep prepare \
   --input local_prep_benchmark/synthetic_spiked_inputs \
   --output-prefix local_prep_benchmark/wave2_check \
   --chunk-size 8192 --exact-chunk-tokens --min-chunk-size 1024 \
@@ -207,7 +207,7 @@ apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
 
 # Smoke-test forward pass & token generation on the exported BF16 checkpoint:
 apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
-  python3 eval/eval_meta_evo.py generate \
+  python3 eval/eval_mykra.py generate \
     --model-dir local_smoke_run/exported_350m \
     --prompt "ATGAAAGCGCT" --max-new-tokens 64
 ```

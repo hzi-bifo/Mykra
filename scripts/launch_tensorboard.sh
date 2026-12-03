@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Meta-Evo TensorBoard & Offline WandB Helper (JUWELS Booster Login & Local A100)
+# Mykra TensorBoard & Offline WandB Helper (JUWELS Booster Login & Local A100)
 #
 # Starts TensorBoard bound safely to 127.0.0.1 (using host `tensorboard` or the
 # NGC PyTorch Apptainer `.sif` container automatically), prints the exact SSH
@@ -10,14 +10,14 @@
 # Usage:
 #   # 1. Launch TensorBoard (accepts either TENSORBOARD_DIR or parent CHECKPOINT_DIR,
 #   #    or multiple named runs like "stage1:/path/tb1,stage2:/path/tb2"):
-#   bash scripts/launch_tensorboard.sh /p/scratch/.../ckpts/meta_evo_3b_8k
+#   bash scripts/launch_tensorboard.sh /p/scratch/.../ckpts/mykra_3b_8k
 #
 #   # 2. On JUWELS login node using the NGC Apptainer .sif image:
 #   CONTAINER_IMAGE=/p/project/.../ngc_pytorch_25.02-py3.sif \
-#     bash scripts/launch_tensorboard.sh /p/scratch/.../ckpts/meta_evo_3b_8k --port 6006
+#     bash scripts/launch_tensorboard.sh /p/scratch/.../ckpts/mykra_3b_8k --port 6006
 #
 #   # 3. Sync offline compute-node WandB runs from a JUWELS login node:
-#   bash scripts/launch_tensorboard.sh --sync-wandb /p/scratch/.../ckpts/meta_evo_3b_8k/wandb
+#   bash scripts/launch_tensorboard.sh --sync-wandb /p/scratch/.../ckpts/mykra_3b_8k/wandb
 # ==============================================================================
 
 set -euo pipefail
@@ -121,7 +121,7 @@ USER_NAME="${USER:-$(whoami)}"
 HOST_FQDN="$(hostname -f 2>/dev/null || hostname)"
 
 echo "=========================================================================="
-echo "Meta-Evo TensorBoard Server"
+echo "Mykra TensorBoard Server"
 echo "  Log dir : ${RESOLVED_SPEC}"
 echo "  Bind    : http://${HOST}:${PORT}"
 echo ""

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for Meta-Evo checkpoint management, crash repair, archiving, log parsing,
+"""Tests for Mykra checkpoint management, crash repair, archiving, log parsing,
 TensorBoard/WandB/async-save config flags, and pre-flight checkpoint validation."""
 
 from __future__ import annotations
@@ -109,7 +109,7 @@ def test_parse_multi_requeue_logs() -> None:
         logs_dir.mkdir()
 
         # Leg 1 ran steps 10, 20, 30 (saved ckpt at 20, hit walltime at 30)
-        leg1 = logs_dir / "slurm-meta-evo-1001.out"
+        leg1 = logs_dir / "slurm-mykra-1001.out"
         leg1.write_text(
             "  Model/Stage: MODEL_SIZE=3b, STAGE=pretrain, SEQ_LEN=8192\n"
             " iteration       10/  100000 | consumed samples:        10240 | elapsed time per iteration (ms): 1520.0 | learning rate: 1.500E-05 | global batch size:  1024 | lm loss: 1.385000E+00 | grad norm: 0.812 | params norm: 175.4 | throughput per GPU (TFLOP/s/GPU): 162.0 |\n"
@@ -119,7 +119,7 @@ def test_parse_multi_requeue_logs() -> None:
         )
         time.sleep(0.02)
         # Leg 2 resumed from ckpt 20, overwrote step 30 cleanly, and ran validation at step 40
-        leg2 = logs_dir / "slurm-meta-evo-1002.out"
+        leg2 = logs_dir / "slurm-mykra-1002.out"
         leg2.write_text(
             "  Model/Stage: MODEL_SIZE=3b, STAGE=pretrain, SEQ_LEN=8192\n"
             " iteration       30/  100000 | consumed samples:        30720 | elapsed time per iteration (ms): 1490.0 | learning rate: 4.500E-05 | global batch size:  1024 | lm loss: 1.240000E+00 | grad norm: 0.520 | params norm: 175.8 | throughput per GPU (TFLOP/s/GPU): 168.5 |\n"
@@ -161,7 +161,7 @@ def test_tensorboard_wandb_async_and_preflight() -> None:
             {
                 "CHECKPOINT_DIR": str(ckpt_dir),
                 "TENSORBOARD_DIR": str(tb_dir),
-                "WANDB_PROJECT": "meta-evo",
+                "WANDB_PROJECT": "mykra",
                 "WANDB_SAVE_DIR": str(wb_dir),
                 "ASYNC_CKPT": "1",
                 "USE_FSDP": "0",
@@ -193,9 +193,9 @@ def test_tensorboard_wandb_async_and_preflight() -> None:
                 f.write(f">c{i}\n{seq}\n")
         ds_pref = tmp / "ds"
         prep_cmd = (
-            [str(REPO_DIR / "rust/target/release/meta-evo-prep")]
-            if (REPO_DIR / "rust/target/release/meta-evo-prep").is_file()
-            else [sys.executable, str(REPO_DIR / "python/meta_evo_prep.py")]
+            [str(REPO_DIR / "rust/target/release/mykra-prep")]
+            if (REPO_DIR / "rust/target/release/mykra-prep").is_file()
+            else [sys.executable, str(REPO_DIR / "python/mykra_prep.py")]
         )
         run_cmd(prep_cmd + ["prepare", "--input", str(in_fa), "--output-prefix", str(ds_pref), "--chunk-size", "8192", "--threads", "2"])
 

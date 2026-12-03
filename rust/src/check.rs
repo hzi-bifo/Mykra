@@ -1154,7 +1154,7 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
         .collect();
 
     println!(
-        "=== Meta-Evo Inspected Dataset Check (Rust Native Multi-Thread) ===\n  \
+        "=== Mykra Inspected Dataset Check (Rust Native Multi-Thread) ===\n  \
          Folder Inventory : {} files ({} gz [{:.1}% bytes], {} plain) | Disk: {} -> {:.2} Gbp ({:.2} bp/disk-byte)\n  \
          Contig & Quality : N50={} bp (median={} bp) | Keep={:.1}%, DropRef={}, DropSim={}, DropN={}, DropShort={} | GC={:.1}%, N={:.3}%\n  \
          E2E Speed ({}T)   : No Filter = {:.1} seq MB/s ({:.1} disk MB/s) | With Filter = {:.1} seq MB/s ({:.1} disk MB/s, {:+.1}%)\n  \
@@ -1607,7 +1607,7 @@ fn render_html(
 
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\"/>\n\
-         <title>Meta-Evo Dataset Inspection &amp; Runtime Projection Report</title>\n\
+         <title>Mykra Dataset Inspection &amp; Runtime Projection Report</title>\n\
          <style>\n\
          body {{ font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 28px; }}\n\
          .wrap {{ max-width: 1180px; margin: 0 auto; }}\n\
@@ -1626,7 +1626,7 @@ fn render_html(
          th {{ background: #f1f5f9; color: #334155; font-weight: 600; }}\n\
          .badge {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #ede9fe; color: #5b21b6; font-weight: 600; }}\n\
          </style>\n</head>\n<body>\n<div class=\"wrap\">\n\
-         <h1>Meta-Evo Inspected Dataset &amp; Runtime Projection Report</h1>\n\
+         <h1>Mykra Inspected Dataset &amp; Runtime Projection Report</h1>\n\
          <div class=\"sub\">Engine: <strong>Rust (Native Multi-Thread)</strong> &bull; Threads: <strong>{}</strong> &bull; Chunk Size: <strong>{} bp</strong> &bull; Ref Index: <span class=\"badge\">{}</span></div>\n\
          <div class=\"kpis\">\n\
            <div class=\"kpi\"><div class=\"lbl\">Inspected Folder Footprint</div><div class=\"val\">{}</div><div class=\"note\">{} files ({:.1}% compressed .gz/.bgz bytes)</div></div>\n\
@@ -1753,7 +1753,7 @@ fn render_markdown(
     }
 
     format!(
-        "# Meta-Evo Inspected Dataset & Runtime Projection Report\n\n\
+        "# Mykra Inspected Dataset & Runtime Projection Report\n\n\
          - **Engine:** `Rust (Native Multi-Thread)` (`{}` threads)\n\
          - **Reference Filter Mode:** `{}`\n\
          - **Inspected Folder Footprint:** `{}` across `{}` files (`{}` `.gz/.bgz` = `{:.1}%` of disk bytes; measured `.gz` expansion `{:.2}x`; overall `{:.2}` sequence bp per input disk byte)\n\

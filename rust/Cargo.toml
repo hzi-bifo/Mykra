@@ -1,5 +1,5 @@
 [package]
-name = "meta-evo-prep"
+name = "mykra-prep"
 version = "0.1.0"
 edition = "2021"
 description = "Fast zero-dependency Rust FASTA -> Megatron-Core MMapIndexedDataset (.bin/.idx) preprocessor with FracMinHash reference filtering"

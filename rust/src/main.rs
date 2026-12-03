@@ -815,7 +815,7 @@ pub(crate) struct WorkerStats {
 
 fn print_usage() {
     eprintln!(
-        "Usage: meta-evo-prep <build-ref|merge-ref|inspect-ref|prepare|inspect> [options]\n\n\
+        "Usage: mykra-prep <build-ref|merge-ref|inspect-ref|prepare|inspect> [options]\n\n\
          Subcommands:\n\
            build-ref    Build FracMinHash reference k-mer index (.kidx)\n\
            merge-ref    Merge multiple .kidx reference indices into one\n\
@@ -839,7 +839,7 @@ fn cmd_build_ref(args: &[String]) -> io::Result<()> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 eprintln!(
-                    "Usage: meta-evo-prep build-ref [--input FILES...] [--input-list FILE] \
+                    "Usage: mykra-prep build-ref [--input FILES...] [--input-list FILE] \
                      --output OUT.kidx [--k 31] [--scaled 100] [--threads N]"
                 );
                 return Ok(());
@@ -943,7 +943,7 @@ fn cmd_merge_ref(args: &[String]) -> io::Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                eprintln!("Usage: meta-evo-prep merge-ref [--input FILES...] [--input-list FILE] --output OUT.kidx");
+                eprintln!("Usage: mykra-prep merge-ref [--input FILES...] [--input-list FILE] --output OUT.kidx");
                 return Ok(());
             }
             "--input" => {
@@ -1011,7 +1011,7 @@ fn cmd_merge_ref(args: &[String]) -> io::Result<()> {
 
 fn cmd_inspect_ref(args: &[String]) -> io::Result<()> {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        eprintln!("Usage: meta-evo-prep inspect-ref <path.kidx>");
+        eprintln!("Usage: mykra-prep inspect-ref <path.kidx>");
         return Ok(());
     }
     let path = PathBuf::from(&args[0]);
@@ -1020,7 +1020,7 @@ fn cmd_inspect_ref(args: &[String]) -> io::Result<()> {
     let n = hashes.len() as u128;
     let approx_bp = n * (scaled as u128);
     println!(
-        "Meta-Evo Reference K-mer Index: {}\n  k={}, scaled={}, unique_hashes={}\n  \
+        "Mykra Reference K-mer Index: {}\n  k={}, scaled={}, unique_hashes={}\n  \
          file_bytes={}, sorted_unique_ok=true\n  approx_unique_ref_bp={} (~{:.3} Gbp)",
         args[0],
         k,
@@ -1066,7 +1066,7 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 eprintln!(
-                    "Usage: meta-evo-prep prepare [--input FILES...] [--input-list FILE] [--output-prefix PREFIX]\n\
+                    "Usage: mykra-prep prepare [--input FILES...] [--input-list FILE] [--output-prefix PREFIX]\n\
                        [--check] [--check-sample-mb 64]\n\
                        [--chunk-size 8192] [--exact-chunk-tokens] [--stride N] [--min-chunk-size 1024]\n\
                        [--max-n-frac 0.05] [--vocab ascii|compact] [--uppercase|--no-uppercase] [--no-eod]\n\
@@ -1220,7 +1220,7 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
     let resolved = resolve_inputs(&inputs, input_list.as_deref(), FASTA_EXTS)?;
 
     if check_mode {
-        let check_prefix = output_prefix.unwrap_or_else(|| String::from("meta_evo_check"));
+        let check_prefix = output_prefix.unwrap_or_else(|| String::from("mykra_check"));
         let cfg = check::CheckConfig {
             out_prefix: &check_prefix,
             chunk_size,
@@ -1572,7 +1572,7 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
 
 fn cmd_inspect(args: &[String]) -> io::Result<()> {
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        eprintln!("Usage: meta-evo-prep inspect <prefix>");
+        eprintln!("Usage: mykra-prep inspect <prefix>");
         return Ok(());
     }
     let prefix = &args[0];

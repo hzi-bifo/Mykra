@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Meta-Evo Setup & Build Script
+# Mykra Setup & Build Script
 #
 # Builds the Rust preprocessor, checks Python/NumPy, runs all verification tests,
 # and optionally installs NCBI `datasets` CLI and/or builds the JUWELS NGC
@@ -48,7 +48,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "=========================================================================="
-echo "Meta-Evo Setup (${REPO_DIR})"
+echo "Mykra Setup (${REPO_DIR})"
 echo "=========================================================================="
 
 # 1. Check Python 3 + NumPy
@@ -60,12 +60,12 @@ fi
 python3 -c "import sys, numpy; print(f'  OK: Python {sys.version.split()[0]}, NumPy {numpy.__version__}')"
 
 # 2. Build zero-dependency Rust release binary
-echo "[2/4] Building Rust preprocessor (rust/meta-evo-prep)..."
+echo "[2/4] Building Rust preprocessor (rust/mykra-prep)..."
 if command -v cargo >/dev/null 2>&1; then
   cargo build --release --manifest-path "${REPO_DIR}/rust/Cargo.toml"
-  echo "  OK: Built ${REPO_DIR}/rust/target/release/meta-evo-prep"
+  echo "  OK: Built ${REPO_DIR}/rust/target/release/mykra-prep"
 else
-  echo "  WARN: cargo not found — skipping Rust build (Python fallback python/meta_evo_prep.py is ready)."
+  echo "  WARN: cargo not found — skipping Rust build (Python fallback python/mykra_prep.py is ready)."
   echo "        To install Rust on HPC login node: curl https://sh.rustup.rs -sSf | sh"
 fi
 
@@ -107,7 +107,7 @@ if [[ "${SKIP_TESTS}" == "0" ]]; then
   bash -n train/model_config.sh train/build_container_juwels.sh train/train_juwels_booster.sbatch train/train_local_single_a100.sh train/preflight_check.sh train/check_nccl_juwels.sbatch scripts/setup.sh scripts/setup_conda_local.sh scripts/launch_tensorboard.sh scripts/prep_juwels.sbatch scripts/benchmark_prep_local.sh
   python3 "${REPO_DIR}/tests/test_checkpoints_and_monitoring.py"
   python3 "${REPO_DIR}/tests/test_eval_and_export.py"
-  if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
+  if [[ -x "${REPO_DIR}/rust/target/release/mykra-prep" ]]; then
     python3 "${REPO_DIR}/tests/test_parity.py"
     python3 "${REPO_DIR}/tests/test_euk_virus_pipeline.py"
   else

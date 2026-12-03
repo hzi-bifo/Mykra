@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Meta-Evo Biological & Biosafety Evaluation + Inference CLI.
+"""Mykra Biological & Biosafety Evaluation + Inference CLI.
 
-Loads an exported Meta-Evo `LlamaForCausalLM` BF16 directory (`config.json` + `model.safetensors`
+Loads an exported Mykra `LlamaForCausalLM` BF16 directory (`config.json` + `model.safetensors`
 from `scripts/export_checkpoint.py`) using PyTorch (CUDA BF16 Flash/SDPA when available) with a
 zero-dependency NumPy CPU fallback for lightweight testing.
 
@@ -558,12 +558,12 @@ def cmd_generate(args: argparse.Namespace) -> int:
     if args.output_fasta:
         out_f = Path(args.output_fasta)
         out_f.parent.mkdir(parents=True, exist_ok=True)
-        out_f.write_text(f">meta_evo_generated len={len(generated)}\n{generated}\n", encoding="utf-8")
+        out_f.write_text(f">mykra_generated len={len(generated)}\n{generated}\n", encoding="utf-8")
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Meta-Evo Biological & Biosafety Evaluation + Inference CLI")
+    ap = argparse.ArgumentParser(description="Mykra Biological & Biosafety Evaluation + Inference CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:

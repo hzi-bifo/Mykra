@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-End-to-end verification of the Eukaryotic Virus exclusion DB builder + Meta-Evo dataset filtering.
+End-to-end verification of the Eukaryotic Virus exclusion DB builder + Mykra dataset filtering.
 
 Verifies:
   1. Virus-Host DB parsing handles comma-separated segmented viral RefSeq IDs & versioned FASTA headers
   2. Only Eukaryota-host viruses enter eukaryotic_viruses.fna.gz and eukaryotic_viruses.kidx
      (bacteriophages & archaeal viruses are NOT excluded)
-  3. Running Rust & Python `meta-evo-prep prepare --ref-index eukaryotic_viruses.kidx` on a mixed
+  3. Running Rust & Python `mykra-prep prepare --ref-index eukaryotic_viruses.kidx` on a mixed
      metagenome drops mutated (~96% ANI, fwd + revcomp) eukaryotic virus contigs while keeping
      bacterial chromosomes and bacteriophages intact — bit-for-bit identical across Rust & Python.
 """
@@ -21,8 +21,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DL_SCRIPT = ROOT / "scripts" / "download_euk_viruses.py"
-RUST_BIN = ROOT / "rust" / "target" / "release" / "meta-evo-prep"
-PY_BIN = ROOT / "python" / "meta_evo_prep.py"
+RUST_BIN = ROOT / "rust" / "target" / "release" / "mykra-prep"
+PY_BIN = ROOT / "python" / "mykra_prep.py"
 
 
 def rand_dna(rng: random.Random, length: int) -> str:

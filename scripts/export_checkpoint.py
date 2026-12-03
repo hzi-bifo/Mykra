@@ -2,15 +2,15 @@
 """Export Megatron-Core (`torch_dist` or `.pt`) Checkpoints to HuggingFace `LlamaForCausalLM` (BF16 SafeTensors).
 
 Strips ~34 GiB of FP32 Adam optimizer states from a ~40 GiB Megatron training checkpoint and
-maps Meta-Evo's GQA + SwiGLU + RMSNorm + RoPE weights 1-to-1 onto a ~6 GiB pure-BF16
+maps Mykra's GQA + SwiGLU + RMSNorm + RoPE weights 1-to-1 onto a ~6 GiB pure-BF16
 `LlamaForCausalLM` directory (`config.json`, `model.safetensors`, `tokenizer_config.json`),
-ready for single-GPU inference in `eval/eval_meta_evo.py`, HuggingFace `transformers`, or `vLLM`.
+ready for single-GPU inference in `eval/eval_mykra.py`, HuggingFace `transformers`, or `vLLM`.
 
 Usage:
   # 1. Export latest (or specific iter_XXXXXXX) Megatron checkpoint on JUWELS / local A100:
   python3 scripts/export_checkpoint.py \
-    --checkpoint /p/scratch/.../ckpts/meta_evo_3b_8k \
-    --output-dir /p/project/.../exported/meta_evo_3b_step50k \
+    --checkpoint /p/scratch/.../ckpts/mykra_3b_8k \
+    --output-dir /p/project/.../exported/mykra_3b_step50k \
     --model-size 3b --seq-length 8192 --rotary-base 10000
 
   # 2. Export an untrained random-init BF16 checkpoint (for pipeline/eval smoke testing):
@@ -412,12 +412,12 @@ def write_hf_directory(
         "eos_token_id": 255,
         "pad_token_id": 0,
         "torch_dtype": "bfloat16",
-        "meta_evo_vocab": "ascii_uint8_eod255",
+        "mykra_vocab": "ascii_uint8_eod255",
     }
     (output_dir / "config.json").write_text(json.dumps(llama_cfg, indent=2) + "\n", encoding="utf-8")
 
     tok_cfg = {
-        "tokenizer_type": "meta_evo_ascii_uint8",
+        "tokenizer_type": "mykra_ascii_uint8",
         "vocab_size": vocab_size,
         "eod_token_id": 255,
         "token_map": {"A": 65, "C": 67, "G": 71, "T": 84, "N": 78, "<EOD>": 255},

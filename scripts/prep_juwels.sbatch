@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==============================================================================
-# Meta-Evo TB-Scale CPU Data Preparation Slurm Script (JUWELS Cluster / Booster)
+# Mykra TB-Scale CPU Data Preparation Slurm Script (JUWELS Cluster / Booster)
 #
 # Runs dataset inspection (`--check`) and/or multi-threaded FASTA -> Megatron
 # `.bin`/`.idx` shard generation on CPU nodes so zero A100 GPU hours are wasted.
@@ -30,7 +30,7 @@
 #     scripts/prep_juwels.sbatch
 # ==============================================================================
 
-#SBATCH --job-name=meta-evo-prep
+#SBATCH --job-name=mykra-prep
 #SBATCH --account=YOUR_JSC_PROJECT
 # Note: On JUWELS Cluster use `--partition=batch` (or `mem192`); if running on
 # JUWELS Booster without Cluster access, override with `sbatch --partition=booster --gres=gpu:4`.
@@ -52,7 +52,7 @@ if [[ -z "${REPO_DIR:-}" ]]; then
   elif [[ -f "${SUBMIT_BASE}/../rust/Cargo.toml" ]]; then
     REPO_DIR="$(cd "${SUBMIT_BASE}/.." && pwd)"
   else
-    echo "Error: Could not locate Meta-Evo repository from ${SUBMIT_BASE}; set REPO_DIR." >&2
+    echo "Error: Could not locate Mykra repository from ${SUBMIT_BASE}; set REPO_DIR." >&2
     exit 1
   fi
 fi
@@ -109,15 +109,15 @@ if [[ "${SKIP_SIMILAR:-0}" == "1" ]]; then
   fi
 fi
 
-if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
-  PREP_CMD=("${REPO_DIR}/rust/target/release/meta-evo-prep")
+if [[ -x "${REPO_DIR}/rust/target/release/mykra-prep" ]]; then
+  PREP_CMD=("${REPO_DIR}/rust/target/release/mykra-prep")
 else
   echo "[prep] Rust binary not found; falling back to Python implementation"
-  PREP_CMD=(python3 "${REPO_DIR}/python/meta_evo_prep.py")
+  PREP_CMD=(python3 "${REPO_DIR}/python/mykra_prep.py")
 fi
 
 echo "=========================================================================="
-echo "Meta-Evo Data Preparation | Job ID: ${SLURM_JOB_ID:-local}"
+echo "Mykra Data Preparation | Job ID: ${SLURM_JOB_ID:-local}"
 echo "  Stage    : ${PREP_STAGE}"
 echo "  Threads  : ${THREADS}"
 echo "  Out dir  : ${OUT_DIR}"

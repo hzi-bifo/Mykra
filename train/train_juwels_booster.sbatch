@@ -1,6 +1,6 @@
 #!/bin/bash
 # ==============================================================================
-# Meta-Evo 3B Single-Nucleotide Foundation Model — JUWELS Booster Slurm Script
+# Mykra 3B Single-Nucleotide Foundation Model — JUWELS Booster Slurm Script
 # Target: 128 nodes x 4 NVIDIA A100 (40 GB) = 512 GPUs (scales cleanly to 256 nodes / 1,024 GPUs)
 #
 # Usage (Stage 1: 8k bp pretraining):
@@ -8,17 +8,17 @@
 #     --export=ALL,CONTAINER_IMAGE=/p/project/.../ngc_pytorch_25.02-py3.sif,\
 #     MEGATRON_DIR=/p/project/.../Megatron-LM,\
 #     DATA_PATH_FILE=/p/scratch/.../metagenome_megatron_data_paths.txt,\
-#     CHECKPOINT_DIR=/p/scratch/.../ckpts/meta_evo_3b_8k \
+#     CHECKPOINT_DIR=/p/scratch/.../ckpts/mykra_3b_8k \
 #     train/train_juwels_booster.sbatch
 #
 # Usage (Stage 2: 64k or 128k bp context extension, intra-node CP=4 over NVLink):
 #   sbatch --account=<YOUR_JSC_PROJECT> \
-#     --export=ALL,STAGE=extend64k,LOAD_DIR=/p/scratch/.../ckpts/meta_evo_3b_8k,\
-#     CHECKPOINT_DIR=/p/scratch/.../ckpts/meta_evo_3b_64k,... \
+#     --export=ALL,STAGE=extend64k,LOAD_DIR=/p/scratch/.../ckpts/mykra_3b_8k,\
+#     CHECKPOINT_DIR=/p/scratch/.../ckpts/mykra_3b_64k,... \
 #     train/train_juwels_booster.sbatch
 # ==============================================================================
 
-#SBATCH --job-name=meta-evo-3b
+#SBATCH --job-name=mykra-3b
 #SBATCH --account=YOUR_JSC_PROJECT
 # Note: 128 nodes runs directly in standard `booster`; use `largebooster` if scaling to 256+ nodes.
 #SBATCH --partition=booster
@@ -66,7 +66,7 @@ if [[ -n "${DATA_PATH_FILE:-}" ]]; then
   fi
   DATA_PATH="$(cat "${DATA_PATH_FILE}")"
 fi
-export DATA_PATH="${DATA_PATH:?Set DATA_PATH or DATA_PATH_FILE (from meta-evo-prep --keep-shards)}"
+export DATA_PATH="${DATA_PATH:?Set DATA_PATH or DATA_PATH_FILE (from mykra-prep --keep-shards)}"
 export MEGATRON_DIR CHECKPOINT_DIR TENSORBOARD_DIR
 
 # JUWELS compute nodes have no outbound internet: default async Lustre checkpoints & offline WandB
@@ -151,7 +151,7 @@ if [[ -z "${BIND_PATHS:-}" ]]; then
 fi
 
 echo "=========================================================================="
-echo "Meta-Evo JUWELS Booster Run | Job ID: ${SLURM_JOB_ID}"
+echo "Mykra JUWELS Booster Run | Job ID: ${SLURM_JOB_ID}"
 echo "  Nodes      : ${SLURM_NNODES} x 4 A100 40GB (${SLURM_NTASKS} GPUs total)"
 echo "  Master     : ${MASTER_ADDR}:${MASTER_PORT}"
 echo "  Model/Stage: MODEL_SIZE=${MODEL_SIZE}, STAGE=${STAGE}, SEQ_LEN=${SEQ_LENGTH}, CP=${CP_SIZE}, LR=${LR}, USE_FSDP=${USE_FSDP}"

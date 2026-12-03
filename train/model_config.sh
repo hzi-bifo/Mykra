@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared NVIDIA Megatron-LM / Megatron-Core configuration for Meta-Evo
+# Shared NVIDIA Megatron-LM / Megatron-Core configuration for Mykra
 # Pure BF16 (A100-native, no FP8), Evo-2 byte-level uint8 vocabulary (EOD=255).
 #
 # Key environment overrides:
@@ -323,7 +323,7 @@ fi
 
 if [[ -n "${WANDB_PROJECT:-}" ]]; then
   WANDB_SAVE_DIR="${WANDB_SAVE_DIR:-${CHECKPOINT_DIR:-.}/wandb}"
-  WANDB_EXP_NAME="${WANDB_EXP_NAME:-meta-evo-${MODEL_SIZE}-${STAGE}}"
+  WANDB_EXP_NAME="${WANDB_EXP_NAME:-mykra-${MODEL_SIZE}-${STAGE}}"
   mkdir -p "${WANDB_SAVE_DIR}"
   LOG_CKPT_ARGS+=(
     --wandb-project "${WANDB_PROJECT}"

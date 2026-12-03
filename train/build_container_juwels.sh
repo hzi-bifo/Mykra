@@ -3,7 +3,7 @@
 # and clone a pinned NVIDIA Megatron-LM checkout on a JUWELS Booster login node (internet access).
 #
 # Usage (run on login node, NOT compute node):
-#   bash train/build_container_juwels.sh /p/project/<your_project>/meta-evo-env
+#   bash train/build_container_juwels.sh /p/project/<your_project>/mykra-env
 
 set -euo pipefail
 

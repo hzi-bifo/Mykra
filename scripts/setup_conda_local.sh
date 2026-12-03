@@ -7,7 +7,7 @@
 #   - PyTorch (CUDA 12.4 BF16 wheel on Linux x86_64; CPU/MPS wheel on macOS)
 #   - TensorBoard, WandB, SafeTensors, pybind11, C++ compiler for Megatron datasets
 #   - Pinned `NVIDIA/Megatron-LM` (`core_r0.11.0`) cloned into `./env/Megatron-LM`
-#   - Compiled release `meta-evo-prep` Rust binary + full self-test verification
+#   - Compiled release `mykra-prep` Rust binary + full self-test verification
 #   - Convenience activation script `source env/activate_mykra.sh`
 #
 # Usage (run on login/head node with internet access):
@@ -136,7 +136,7 @@ if [[ -f "${MEGATRON_DIR}/megatron/core/datasets/Makefile" ]]; then
   "${RUN_IN_ENV[@]}" make -C "${MEGATRON_DIR}/megatron/core/datasets" || true
 fi
 
-# 5. Build zero-dependency Rust `meta-evo-prep` binary & run verification tests inside the env
+# 5. Build zero-dependency Rust `mykra-prep` binary & run verification tests inside the env
 echo "[4/6] Compiling Rust release binary & running verification suite..."
 "${RUN_IN_ENV[@]}" bash "${REPO_DIR}/scripts/setup.sh"
 

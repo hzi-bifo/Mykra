@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Mykra / Meta-Evo Local Preprocessing & Eukaryotic-Virus Filtering Benchmark
+# Mykra Local Preprocessing & Eukaryotic-Virus Filtering Benchmark
 #
 # End-to-end test & speed benchmark for:
 #   1. Eukaryotic-virus exclusion DB (`eukaryotic_viruses.kidx`) presence / build
@@ -56,16 +56,16 @@ fi
 
 mkdir -p "${OUT_DIR}"
 
-if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
-  PREP_CMD=("${REPO_DIR}/rust/target/release/meta-evo-prep")
+if [[ -x "${REPO_DIR}/rust/target/release/mykra-prep" ]]; then
+  PREP_CMD=("${REPO_DIR}/rust/target/release/mykra-prep")
 else
   echo "[bench] Rust binary not found — building release binary via cargo..."
   if command -v cargo >/dev/null 2>&1; then
     cargo build --release --manifest-path "${REPO_DIR}/rust/Cargo.toml"
-    PREP_CMD=("${REPO_DIR}/rust/target/release/meta-evo-prep")
+    PREP_CMD=("${REPO_DIR}/rust/target/release/mykra-prep")
   else
     echo "[bench] WARN: cargo not installed; using Python fallback (slower than Rust)."
-    PREP_CMD=(python3 "${REPO_DIR}/python/meta_evo_prep.py")
+    PREP_CMD=(python3 "${REPO_DIR}/python/mykra_prep.py")
   fi
 fi
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Download Eukaryotic-Infecting Virus Reference Genomes and Build a Meta-Evo Exclusion Index (.kidx).
+Download Eukaryotic-Infecting Virus Reference Genomes and Build a Mykra Exclusion Index (.kidx).
 
 Designed for Evo-2-style biosafety filtering during Megatron-LM binary dataset preparation:
 removes sequences matching eukaryotic-infecting viruses while preserving bacterial, archaeal,
@@ -45,8 +45,8 @@ NCBI_REFSEQ_VIRAL_DIR_URL = "https://ftp.ncbi.nlm.nih.gov/refseq/release/viral/"
 REFSEQ_VIRAL_PATTERN = re.compile(r'href="(viral\.\d+\.1\.genomic\.fna\.gz)"')
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_RUST_BIN = ROOT_DIR / "rust" / "target" / "release" / "meta-evo-prep"
-DEFAULT_PY_BIN = ROOT_DIR / "python" / "meta_evo_prep.py"
+DEFAULT_RUST_BIN = ROOT_DIR / "rust" / "target" / "release" / "mykra-prep"
+DEFAULT_PY_BIN = ROOT_DIR / "python" / "mykra_prep.py"
 
 
 def sha256_file(path: Path) -> str:
@@ -71,7 +71,7 @@ def download_url(url: str, dest: Path, force: bool = False, retries: int = 4) ->
     for attempt in range(1, retries + 1):
         try:
             print(f"[download] Fetching {url} -> {dest} (attempt {attempt}/{retries})")
-            req = urllib.request.Request(url, headers={"User-Agent": "Meta-Evo/0.1 (biosafety-ref-builder)"})
+            req = urllib.request.Request(url, headers={"User-Agent": "Mykra/0.1 (biosafety-ref-builder)"})
             with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out_f:
                 total = resp.headers.get("Content-Length")
                 total_bytes = int(total) if total and total.isdigit() else None
@@ -105,7 +105,7 @@ def download_url(url: str, dest: Path, force: bool = False, retries: int = 4) ->
 
 def discover_ncbi_refseq_viral_files(base_url: str = NCBI_REFSEQ_VIRAL_DIR_URL) -> list[str]:
     """Parse NCBI RefSeq viral FTP index page for all `viral.<N>.1.genomic.fna.gz` shards."""
-    req = urllib.request.Request(base_url, headers={"User-Agent": "Meta-Evo/0.1"})
+    req = urllib.request.Request(base_url, headers={"User-Agent": "Mykra/0.1"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         html = resp.read().decode("utf-8", errors="replace")
     found = sorted(set(REFSEQ_VIRAL_PATTERN.findall(html)), key=lambda name: int(name.split(".")[1]))
@@ -382,7 +382,7 @@ def download_via_ncbi_datasets(
     )
 
 
-def resolve_meta_evo_prep_cmd(engine: str) -> list[str]:
+def resolve_mykra_prep_cmd(engine: str) -> list[str]:
     if engine == "rust":
         if not DEFAULT_RUST_BIN.is_file():
             raise FileNotFoundError(
@@ -399,7 +399,7 @@ def resolve_meta_evo_prep_cmd(engine: str) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Download eukaryotic-infecting virus reference genomes and build a Meta-Evo .kidx exclusion index."
+        description="Download eukaryotic-infecting virus reference genomes and build a Mykra .kidx exclusion index."
     )
     parser.add_argument(
         "--output-dir",
@@ -469,12 +469,12 @@ def main() -> None:
         "--engine",
         choices=["auto", "rust", "python"],
         default="auto",
-        help="meta-evo-prep engine to build .kidx (default: auto = Rust if compiled, else Python)",
+        help="mykra-prep engine to build .kidx (default: auto = Rust if compiled, else Python)",
     )
     parser.add_argument(
         "--skip-build-index",
         action="store_true",
-        help="Only download & filter FASTA; skip running meta-evo-prep build-ref",
+        help="Only download & filter FASTA; skip running mykra-prep build-ref",
     )
     parser.add_argument(
         "--keep-raw",
@@ -596,10 +596,10 @@ def main() -> None:
         )
         source_urls.append("https://api.ncbi.nlm.nih.gov/datasets/v2/virus/taxon/10239")
 
-    # 4. Build Meta-Evo .kidx exclusion index
+    # 4. Build Mykra .kidx exclusion index
     kidx_sha256: Optional[str] = None
     if not args.skip_build_index:
-        prep_cmd = resolve_meta_evo_prep_cmd(args.engine)
+        prep_cmd = resolve_mykra_prep_cmd(args.engine)
         build_cmd = [
             *prep_cmd,
             "build-ref",
@@ -647,7 +647,7 @@ def main() -> None:
         f"  * Exclusion Index: {out_kidx if kidx_sha256 else '(skipped)'}\n"
         f"  * Provenance JSON: {out_manifest}\n\n"
         f"Next step — filter your metagenome during Megatron binary generation:\n"
-        f"  ./rust/target/release/meta-evo-prep prepare \\\n"
+        f"  ./rust/target/release/mykra-prep prepare \\\n"
         f"    --input-list metagenome_files.txt \\\n"
         f"    --output-prefix out/metagenome_clean \\\n"
         f"    --ref-index {out_kidx} \\\n"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Meta-Evo Multi-Biome / Multi-Source Megatron Data Blend Builder.
+"""Mykra Multi-Biome / Multi-Source Megatron Data Blend Builder.
 
 Prevents clade or biome overrepresentation (e.g., redundant gut MAGs or E. coli isolates)
 by combining multiple `*_megatron_data_paths.txt` shard manifests (or single `.bin`/`.idx`

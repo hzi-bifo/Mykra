@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Comprehensive parity & regression test suite for Rust and Python Meta-Evo preprocessors.
+Comprehensive parity & regression test suite for Rust and Python Mykra preprocessors.
 
 Verifies:
   1. Bit-for-bit .kidx parity including sequences > KMER_WINDOW_BP (window boundary correctness)
@@ -23,8 +23,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST_BIN = ROOT / "rust" / "target" / "release" / "meta-evo-prep"
-PY_BIN = ROOT / "python" / "meta_evo_prep.py"
+RUST_BIN = ROOT / "rust" / "target" / "release" / "mykra-prep"
+PY_BIN = ROOT / "python" / "mykra_prep.py"
 
 
 def rand_dna(rng: random.Random, length: int, lower_prob: float = 0.0) -> str:

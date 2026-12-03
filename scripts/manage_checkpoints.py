@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Meta-Evo Checkpoint & Training Telemetry Manager.
+"""Mykra Checkpoint & Training Telemetry Manager.
 
 Zero-dependency CLI for managing Megatron-Core (`torch_dist` & legacy) checkpoints
 and parsing multi-requeue Slurm / local training logs on JUWELS Booster and A100 servers.
@@ -192,7 +192,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(report, indent=2))
     else:
-        print(f"Meta-Evo Checkpoint Directory: {ckpt_dir}")
+        print(f"Mykra Checkpoint Directory: {ckpt_dir}")
         print(
             f"  Latest pointer : {report['latest_pointer'] or '(none)'} "
             f"({'verified' if report['active_checkpoint_valid'] else 'MISSING/UNVERIFIED'})"
@@ -514,7 +514,7 @@ def cmd_parse_logs(args: argparse.Namespace) -> int:
     latest_val_step = max(val_by_iter) if val_by_iter else None
 
     summary_lines = [
-        "# Meta-Evo Training Telemetry Summary",
+        "# Mykra Training Telemetry Summary",
         "",
         f"- **Logs parsed**: {len(log_files)} file(s) ({len(rows)} logged iterations)",
         f"- **Latest step**: `{last['iteration']} / {last['total_iters']}` "
@@ -543,7 +543,7 @@ def cmd_parse_logs(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Meta-Evo Megatron Checkpoint & Telemetry Manager")
+    p = argparse.ArgumentParser(description="Mykra Megatron Checkpoint & Telemetry Manager")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s_stat = sub.add_parser("status", help="Inspect checkpoints, active step, disk usage, and TensorBoard files")

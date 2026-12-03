@@ -18,14 +18,14 @@ Mykra/
 │   ├── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
 │   └── JSC_PROPOSAL_TECH.md       # Technical JUWELS Booster proposal (Mykra-3B, Configurations A & B)
 ├── eval/
-│   └── eval_meta_evo.py           # Perplexity, zero-shot CDS log-likelihood, embeddings & generation
+│   └── eval_mykra.py           # Perplexity, zero-shot CDS log-likelihood, embeddings & generation
 ├── rust/
 │   ├── Cargo.toml                 # Zero-dependency Rust CLI (compiles offline on HPC)
 │   └── src/
 │       ├── main.rs                # build-ref, merge-ref, inspect-ref, prepare, inspect
 │       └── check.rs               # Folder-inspected --check benchmarks, SVG charts & CSVs
 ├── python/
-│   └── meta_evo_prep.py           # Pure Python + NumPy fallback (bit-for-bit identical output)
+│   └── mykra_prep.py           # Pure Python + NumPy fallback (bit-for-bit identical output)
 ├── scripts/
 │   ├── setup.sh                   # Build Rust + run verification tests (optional --install-datasets / --setup-megatron)
 │   ├── setup_conda_local.sh       # One-command Conda/Mamba installer (Rust + PyTorch cu124 + Megatron-LM + virus DB)
@@ -57,7 +57,7 @@ Mykra/
   - **`compact`:** 8-token compact `uint8` vocabulary (`PAD=0, BOS=1, EOD=2, A=3, C=4, G=5, T=6, N=7`).
 - **Dual Implementation (Bit-for-Bit Identical Output):**
   - **Rust CLI ([rust/src/main.rs](rust/src/main.rs)):** Zero external crates (compiles offline on air-gapped HPC nodes). Uses `SortedKidx` (L3-cache blocked Bloom pre-filter + scale-normalized 65,536-bucket sorted `Vec<u64>`) for reference exclusion and `AtomicBloomFilter` (`8 × AtomicU64` cache-line blocked Bloom filter with `.bf` snapshot save/load) for lock-free multi-threaded sequence dereplication.
-  - **Python Fallback ([python/meta_evo_prep.py](python/meta_evo_prep.py)):** Runs directly inside the NGC PyTorch / Apptainer container with bounded-memory windowed k-mer extraction, read-only `np.memmap` `.kidx` sharing, and `SharedMemory` `BlockedBloomFilter` across workers.
+  - **Python Fallback ([python/mykra_prep.py](python/mykra_prep.py)):** Runs directly inside the NGC PyTorch / Apptainer container with bounded-memory windowed k-mer extraction, read-only `np.memmap` `.kidx` sharing, and `SharedMemory` `BlockedBloomFilter` across workers.
 - **HPC Scale & Data Safety:**
   - `--input-list` & symlink-safe directory traversal with deterministic **LPT file-size-balanced worker sharding**.
   - `--keep-shards` writes per-worker `.bin`/`.idx` shards directly (1× disk usage, zero merge copy) plus a Megatron `--data-path` manifest.
@@ -87,9 +87,9 @@ bash scripts/setup.sh
 
 Optional flags:
 - `--install-datasets` — downloads the standalone NCBI `datasets` CLI into `./bin/datasets`
-- `--setup-megatron /p/project/<YOUR_JSC_PROJECT>/meta-evo-env` — pulls the NGC PyTorch Apptainer `.sif` and clones pinned `Megatron-LM` (run on JUWELS login node)
+- `--setup-megatron /p/project/<YOUR_JSC_PROJECT>/mykra-env` — pulls the NGC PyTorch Apptainer `.sif` and clones pinned `Megatron-LM` (run on JUWELS login node)
 
-*(Or skip Rust compilation and replace `./rust/target/release/meta-evo-prep` with `python3 python/meta_evo_prep.py` in all commands below.)*
+*(Or skip Rust compilation and replace `./rust/target/release/mykra-prep` with `python3 python/mykra_prep.py` in all commands below.)*
 
 ## Quick Start
 
@@ -113,14 +113,14 @@ python3 scripts/download_euk_viruses.py \
 You can also build and merge custom reference indices (e.g., holdout genomes + host + eukaryotic viruses):
 
 ```bash
-./rust/target/release/meta-evo-prep build-ref \
+./rust/target/release/mykra-prep build-ref \
   --input-list holdout_files.txt --output holdout.kidx --k 31 --scaled 10 --threads 32
 
-./rust/target/release/meta-evo-prep merge-ref \
+./rust/target/release/mykra-prep merge-ref \
   --input ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx holdout.kidx \
   --output exclude_all.kidx
 
-./rust/target/release/meta-evo-prep inspect-ref exclude_all.kidx
+./rust/target/release/mykra-prep inspect-ref exclude_all.kidx
 ```
 
 ### 2. Run Pre-Flight Check & Grant-Figure Benchmark (`--check`)
@@ -128,7 +128,7 @@ You can also build and merge custom reference indices (e.g., holdout genomes + h
 Inspect your dataset folder and benchmark real end-to-end throughput **without and with** reference exclusion + live Bloom sequence dereplication before launching a full TB-scale job:
 
 ```bash
-./rust/target/release/meta-evo-prep prepare \
+./rust/target/release/mykra-prep prepare \
   --input /path/to/metagenome_folder/ \
   --output-prefix out/metagenome \
   --ref-index exclude_all.kidx \
@@ -147,7 +147,7 @@ Generates:
 ### 3. Chunk, Filter, Dereplicate, and Binarize to Megatron `.bin`/`.idx`
 
 ```bash
-./rust/target/release/meta-evo-prep prepare \
+./rust/target/release/mykra-prep prepare \
   --input-list metagenome_files.txt \
   --output-prefix out/metagenome \
   --chunk-size 8192 \
@@ -168,7 +168,7 @@ Generates:
 Validate any output shard with:
 
 ```bash
-./rust/target/release/meta-evo-prep inspect out/metagenome_shard0000
+./rust/target/release/mykra-prep inspect out/metagenome_shard0000
 ```
 
 ## Data Filtering & Quality Control Methodology
@@ -180,13 +180,13 @@ Validate any output shard with:
 - **Excluded Reference Set (`eukaryotic_viruses.kidx`):**
   - Built by [scripts/download_euk_viruses.py](scripts/download_euk_viruses.py) directly from **NCBI RefSeq** by querying NCBI Taxonomy ID `10239` (*Viruses*) restricted server-side to **complete genomes infecting eukaryotic hosts** (`datasets download virus genome taxon 10239 --host Eukaryota --refseq --complete-only`, or via the GenomeNet Virus-Host DB × NCBI RefSeq `viral.*.1.genomic.fna.gz` fallback).
   - Covers ~10,000–12,000 complete reference genomes (~200–350 Mbp raw sequence).
-  - Multiple `.kidx` indices (for example, `eukaryotic_viruses.kidx` + human/host decontamination `GRCh38` + benchmark holdout genomes) can be combined losslessly via `meta-evo-prep merge-ref`.
+  - Multiple `.kidx` indices (for example, `eukaryotic_viruses.kidx` + human/host decontamination `GRCh38` + benchmark holdout genomes) can be combined losslessly via `mykra-prep merge-ref`.
 - **Retained Metagenomic Diversity:**
   - **Bacteriophages** (*Bacteria*-infecting viruses), **archaeal viruses** (*Archaea*-infecting viruses), and **prokaryotic / environmental metagenomic contigs** are *not* included in the exclusion index and remain intact in the training shards.
 
 ### 2. How the Filtering Pipeline Works (Step-by-Step)
 
-Implemented bit-for-bit identically in [rust/src/main.rs](rust/src/main.rs) and [python/meta_evo_prep.py](python/meta_evo_prep.py), every FASTA record is streamed and screened **per chunk** before anything is written to Megatron `.bin`/`.idx`:
+Implemented bit-for-bit identically in [rust/src/main.rs](rust/src/main.rs) and [python/mykra_prep.py](python/mykra_prep.py), every FASTA record is streamed and screened **per chunk** before anything is written to Megatron `.bin`/`.idx`:
 
 1. **FASTA Validation & Contig Windowing (`--chunk-size`, `--exact-chunk-tokens`, `--stride`, `--min-chunk-size`):**
    - Verifies valid FASTA `>` headers (rejecting accidental `.fastq` files).
@@ -255,31 +255,31 @@ MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
 
 1. **Build Apptainer container & clone Megatron-LM on the JUWELS login node:**
    ```bash
-   bash scripts/setup.sh --install-datasets --setup-megatron /p/project/<YOUR_JSC_PROJECT>/meta-evo-env
+   bash scripts/setup.sh --install-datasets --setup-megatron /p/project/<YOUR_JSC_PROJECT>/mykra-env
    ```
 
 2. **Run pre-flight checks BEFORE queuing 256 nodes** (validates batch/parallelism divisibility, all `.bin`/`.idx` shards, checkpoint space, and 2-node InfiniBand HDR200 NCCL bandwidth):
    ```bash
    NODES=256 GPUS_PER_NODE=4 STAGE=pretrain \
-     CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif \
-     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/Megatron-LM \
+     CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/mykra-env/ngc_pytorch_25.02-py3.sif \
+     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/mykra-env/Megatron-LM \
      DATA_PATH_FILE=/p/scratch/<YOUR_JSC_PROJECT>/out/metagenome_megatron_data_paths.txt \
-     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k \
      bash train/preflight_check.sh
 
    # Quick 2-node (8-GPU, ~2 min) Apptainer + InfiniBand ib0 NCCL BF16 sanity test:
    sbatch --account=<YOUR_JSC_PROJECT> \
-     --export=ALL,CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif \
+     --export=ALL,CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/mykra-env/ngc_pytorch_25.02-py3.sif \
      train/check_nccl_juwels.sbatch
    ```
 
 3. **Submit Stage 1 pretraining (8k bp, pure BF16, `--requeue` + pre-walltime checkpointing):**
    ```bash
    sbatch --account=<YOUR_JSC_PROJECT> \
-     --export=ALL,CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif,\
-     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/Megatron-LM,\
+     --export=ALL,CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/mykra-env/ngc_pytorch_25.02-py3.sif,\
+     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/mykra-env/Megatron-LM,\
      DATA_PATH_FILE=/p/scratch/<YOUR_JSC_PROJECT>/out/metagenome_megatron_data_paths.txt,\
-     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k \
      train/train_juwels_booster.sbatch
    ```
 
@@ -287,10 +287,10 @@ MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
    ```bash
    sbatch --account=<YOUR_JSC_PROJECT> \
      --export=ALL,STAGE=extend64k,\
-     LOAD_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k,\
-     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_64k,\
-     CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif,\
-     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/Megatron-LM,\
+     LOAD_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k,\
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_64k,\
+     CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/mykra-env/ngc_pytorch_25.02-py3.sif,\
+     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/mykra-env/Megatron-LM,\
      DATA_PATH_FILE=/p/scratch/<YOUR_JSC_PROJECT>/out/metagenome_64k_megatron_data_paths.txt \
      train/train_juwels_booster.sbatch
    ```
@@ -302,34 +302,34 @@ Both `train/train_juwels_booster.sbatch` and `train/train_local_single_a100.sh` 
 
 - **Launch TensorBoard (locally or on a JUWELS login node via NGC Apptainer `.sif` + SSH tunnel):**
   ```bash
-  CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif \
-    bash scripts/launch_tensorboard.sh /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k --port 6006
+  CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/mykra-env/ngc_pytorch_25.02-py3.sif \
+    bash scripts/launch_tensorboard.sh /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k --port 6006
   ```
 - **Sync offline compute-node WandB runs from a login node:**
   ```bash
-  bash scripts/launch_tensorboard.sh --sync-wandb /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k/wandb
+  bash scripts/launch_tensorboard.sh --sync-wandb /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k/wandb
   ```
 - **Inspect, prune, repair, or archive checkpoints (`/p/scratch` -> `/p/project`), and parse Slurm logs:**
   ```bash
   # Inspect checkpoint integrity, active step, disk usage, and TensorBoard files
-  python3 scripts/manage_checkpoints.py status /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k
+  python3 scripts/manage_checkpoints.py status /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k
 
   # Preview or prune old rolling checkpoints while keeping last 3 + 5k-step milestones
-  python3 scripts/manage_checkpoints.py prune /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
+  python3 scripts/manage_checkpoints.py prune /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k \
     --keep-last 3 --keep-every 5000 --remove-incomplete --dry-run
 
   # Repair after an unclean node crash (removes partial iter_* dirs & fixes latest pointer)
-  python3 scripts/manage_checkpoints.py repair /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k
+  python3 scripts/manage_checkpoints.py repair /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k
 
   # Archive milestone checkpoints + TensorBoard logs from /p/scratch (90-day purge) to /p/project
-  python3 scripts/manage_checkpoints.py archive /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
-    --dest /p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_8k --milestones-only --every 5000 --latest
+  python3 scripts/manage_checkpoints.py archive /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k \
+    --dest /p/project/<YOUR_JSC_PROJECT>/archive/mykra_3b_8k --milestones-only --every 5000 --latest
 
   # Stitch multi-requeue Slurm logs into CSV + Markdown summary (loss, PPL, Gbp trained, A100 MFU%)
   python3 scripts/manage_checkpoints.py parse-logs logs \
     --csv training_metrics.csv --summary-md training_summary.md
   ```
-  *(Set `CKPT_ARCHIVE_DIR=/p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_8k` when submitting `train/train_juwels_booster.sbatch` to archive milestones automatically after each 24h Slurm slot.)*
+  *(Set `CKPT_ARCHIVE_DIR=/p/project/<YOUR_JSC_PROJECT>/archive/mykra_3b_8k` when submitting `train/train_juwels_booster.sbatch` to archive milestones automatically after each 24h Slurm slot.)*
 
 ### Checkpoint Export & Inference / Scoring CLI
 
@@ -338,28 +338,28 @@ Both `train/train_juwels_booster.sbatch` and `train/train_local_single_a100.sh` 
 - **Export a ~40 GiB Megatron `torch_dist` checkpoint to a ~6 GiB HuggingFace `LlamaForCausalLM` BF16 SafeTensors directory:**
   ```bash
   python3 scripts/export_checkpoint.py \
-    --checkpoint /p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_128k \
+    --checkpoint /p/project/<YOUR_JSC_PROJECT>/archive/mykra_3b_128k \
     --output-dir /p/project/<YOUR_JSC_PROJECT>/release/Mykra-3B-128k \
     --model-size 3b --seq-length 131072 --rotary-base 10000000
   ```
 - **Run perplexity scoring, zero-shot CDS log-likelihood scoring, embedding extraction, and sequence generation:**
   ```bash
   # Per-panel cross-entropy, bits-per-base (BPB), and perplexity scoring
-  python3 eval/eval_meta_evo.py perplexity \
+  python3 eval/eval_mykra.py perplexity \
     --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Mykra-3B-128k \
     --panel bacteria=eval_panels/bacteria.fna.gz \
     --panel phages=eval_panels/phages.fna.gz \
     --output-dir eval_results/perplexity
 
   # Zero-shot synonymous vs premature stop-codon log-likelihood scoring (Genetic Code 11)
-  python3 eval/eval_meta_evo.py zero-shot-cds \
+  python3 eval/eval_mykra.py zero-shot-cds \
     --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Mykra-3B-128k \
     --cds-fasta eval_panels/prokaryotic_cds.fna \
     --output-dir eval_results/cds
 
   # Extract sequence embeddings (.npz) or generate DNA continuations
-  python3 eval/eval_meta_evo.py embed --model-dir .../Mykra-3B-128k --fasta contigs.fna --output emb.npz
-  python3 eval/eval_meta_evo.py generate --model-dir .../Mykra-3B-128k --prompt "ATGAAAGCG" --max-new-tokens 256
+  python3 eval/eval_mykra.py embed --model-dir .../Mykra-3B-128k --fasta contigs.fna --output emb.npz
+  python3 eval/eval_mykra.py generate --model-dir .../Mykra-3B-128k --prompt "ATGAAAGCG" --max-new-tokens 256
   ```
 
 ## Tests

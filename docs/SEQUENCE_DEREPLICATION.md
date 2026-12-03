@@ -2,7 +2,7 @@
 
 Large microbial collections contain substantial sequence overlap—both **within** isolate repositories (for example, hundreds of thousands of near-identical *E. coli*, *Salmonella*, or *S. aureus* assemblies in `AllTheBacteria`) and **across** sources (`RefSeq` / `HumGut` / `AMR` vs. `AllTheBacteria` vs. `SPIRE`).
 
-Passing **`--skip-similar-sequences`** to `meta-evo-prep prepare` removes redundant contigs/windows **on the fly in a single streaming pass**, reusing the exact same canonical 31-mer FracMinHash sketch already computed for reference exclusion.
+Passing **`--skip-similar-sequences`** to `mykra-prep prepare` removes redundant contigs/windows **on the fly in a single streaming pass**, reusing the exact same canonical 31-mer FracMinHash sketch already computed for reference exclusion.
 
 ![Streaming Contig Dereplication Pipeline](assets/dereplication_pipeline.svg)
 
@@ -15,7 +15,7 @@ Passing **`--skip-similar-sequences`** to `meta-evo-prep prepare` removes redund
 Just add `--skip-similar-sequences`—sensible defaults (`--similarity-threshold 0.80` $\approx 99.3\%$ ANI, `--dedup-scaled 250`, `--dedup-bloom-mb 2048`) activate automatically:
 
 ```bash
-./rust/target/release/meta-evo-prep prepare \
+./rust/target/release/mykra-prep prepare \
   --input-list prioritized_files.txt \
   --output-prefix out/mykra_8k \
   --chunk-size 8192 --exact-chunk-tokens \
@@ -35,7 +35,7 @@ To ensure **high-curation sequences always take precedence** even when datasets 
 
 ```bash
 # Wave 1 (Highest priority): Curated AMR + RefSeq + HumGut + MAGs -> saves wave1.bf
-./rust/target/release/meta-evo-prep prepare \
+./rust/target/release/mykra-prep prepare \
   --input-list wave1_curated_and_mags.txt \
   --output-prefix out/wave1_8k \
   --chunk-size 8192 --exact-chunk-tokens \
@@ -45,7 +45,7 @@ To ensure **high-curation sequences always take precedence** even when datasets 
   --keep-shards --threads 48
 
 # Wave 2: AllTheBacteria (3.09M isolates) -> skips overlaps with Wave 1 AND internal clones, updates state
-./rust/target/release/meta-evo-prep prepare \
+./rust/target/release/mykra-prep prepare \
   --input-list wave2_allthebacteria.txt \
   --output-prefix out/wave2_atb_8k \
   --chunk-size 8192 --exact-chunk-tokens \
@@ -55,7 +55,7 @@ To ensure **high-curation sequences always take precedence** even when datasets 
   --keep-shards --threads 48
 
 # Wave 3: SPIRE v1 / v2 metagenomic assemblies -> keeps only novel environmental/host diversity
-./rust/target/release/meta-evo-prep prepare \
+./rust/target/release/mykra-prep prepare \
   --input-list wave3_spire.txt \
   --output-prefix out/wave3_spire_8k \
   --chunk-size 8192 --exact-chunk-tokens \
@@ -72,7 +72,7 @@ To ensure **high-curation sequences always take precedence** even when datasets 
 
 ### Interpreting `--similarity-threshold` ($\tau$)
 
-For each candidate window $W$, `meta-evo-prep` extracts unique canonical 31-mers sampled at `1 / dedup_scaled` (`~33` hashes per `8,192` bp chunk at default `--dedup-scaled 250`) and checks what fraction are already present in the live Bloom filter:
+For each candidate window $W$, `mykra-prep` extracts unique canonical 31-mers sampled at `1 / dedup_scaled` (`~33` hashes per `8,192` bp chunk at default `--dedup-scaled 250`) and checks what fraction are already present in the live Bloom filter:
 
 $$C_{\text{seen}}(W) = \frac{|\{h \in S_{\text{dedup}}(W) : \text{BloomContains}(h)\}|}{|S_{\text{dedup}}(W)|}$$
 
@@ -92,7 +92,7 @@ Under uniform substitution ($C \approx \text{ANI}^{31}$), `--similarity-threshol
 
 ## 3. Why Cache-Blocked Atomic Bloom Dereplication Is Fast (~5–10% Overhead)
 
-1. **Zero extra k-mer hashing pass:** When `--ref-index` (`scaled = 10`) is active, `meta-evo-prep` already extracts and sorts all canonical 31-mer hashes with $h \le \lfloor (2^{64}-1)/10 \rfloor$. Because `--dedup-scaled 250` ($250 \ge 10$) is a strict prefix subset ($h \le \lfloor (2^{64}-1)/250 \rfloor$), Gate B slices the already-sorted buffer via binary `partition_point` without touching the DNA sequence again.
+1. **Zero extra k-mer hashing pass:** When `--ref-index` (`scaled = 10`) is active, `mykra-prep` already extracts and sorts all canonical 31-mer hashes with $h \le \lfloor (2^{64}-1)/10 \rfloor$. Because `--dedup-scaled 250` ($250 \ge 10$) is a strict prefix subset ($h \le \lfloor (2^{64}-1)/250 \rfloor$), Gate B slices the already-sorted buffer via binary `partition_point` without touching the DNA sequence again.
 2. **Single CPU cache-line probe per hash:** The Bloom bitset is organized into **64-byte blocks (`8 × AtomicU64 = 512 bits`)**. Each hash maps to one block and probes 1 bit in each of its 8 `u64` words—meaning all 8 bit checks (and lock-free `fetch_or` updates) occur inside a **single CPU L1/L3 cache line** across 48–96 concurrent threads.
 3. **Inspect before running at scale (`--check`):** Adding `--skip-similar-sequences` to `--check` reports exact `dropped_similar` counts directly in `<prefix>_check_report.html` (Chart 4), `<prefix>_check_csv/sample_chunk_fate.csv`, and `<prefix>_stats.json`.
 

@@ -13,7 +13,7 @@
 #     train/check_nccl_juwels.sbatch
 # ==============================================================================
 
-#SBATCH --job-name=meta-evo-nccl-check
+#SBATCH --job-name=mykra-nccl-check
 #SBATCH --account=YOUR_JSC_PROJECT
 #SBATCH --partition=booster
 #SBATCH --nodes=2

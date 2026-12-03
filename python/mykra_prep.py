@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Meta-Evo FASTA -> Megatron-Core MMapIndexedDataset (.bin / .idx) Preprocessor.
+Mykra FASTA -> Megatron-Core MMapIndexedDataset (.bin / .idx) Preprocessor.
 
 Supports:
   - Evo-2 style ASCII byte-level uint8 tokenization (default) or compact 8-token uint8 vocab
@@ -11,7 +11,7 @@ Supports:
   - Reference index management: build-ref, merge-ref, inspect-ref
   - Optional reverse-complement augmentation (--reverse-complement)
   - Optional sharded output mode (--keep-shards) to avoid merge I/O and 2x disk usage at TB scale
-  - Bit-for-bit compatible with the Rust CLI (rust/meta-evo-prep) and NVIDIA Megatron-Core
+  - Bit-for-bit compatible with the Rust CLI (rust/mykra-prep) and NVIDIA Megatron-Core
 """
 
 from __future__ import annotations
@@ -413,7 +413,7 @@ def cmd_inspect_ref(args: argparse.Namespace) -> None:
     file_size = path.stat().st_size
     approx_bp = n * scaled
     print(
-        f"Meta-Evo Reference K-mer Index: {path}\n"
+        f"Mykra Reference K-mer Index: {path}\n"
         f"  k={k}, scaled={scaled}, unique_hashes={n:,}\n"
         f"  file_bytes={file_size:,}, sorted_unique_ok={sorted_unique_ok}\n"
         f"  approx_unique_ref_bp={approx_bp:,} (~{approx_bp / 1e9:.3f} Gbp)"
@@ -1028,7 +1028,7 @@ def _render_check_html(report: dict) -> str:
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>Meta-Evo Dataset Inspection &amp; Runtime Projection Report</title>
+<title>Mykra Dataset Inspection &amp; Runtime Projection Report</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 28px; }}
   .wrap {{ max-width: 1180px; margin: 0 auto; }}
@@ -1050,7 +1050,7 @@ def _render_check_html(report: dict) -> str:
 </head>
 <body>
 <div class="wrap">
-  <h1>Meta-Evo Inspected Dataset &amp; Runtime Projection Report</h1>
+  <h1>Mykra Inspected Dataset &amp; Runtime Projection Report</h1>
   <div class="sub">Engine: <strong>{report["engine"]}</strong> &bull; Threads: <strong>{tp["threads"]}</strong> &bull; Chunk Size: <strong>{report["config"]["chunk_size"]:,} bp</strong> &bull; Ref Index: <span class="badge">{tp["ref_filter_mode"]}</span></div>
 
   <div class="kpis">
@@ -1167,7 +1167,7 @@ def _render_check_markdown(report: dict) -> str:
         for r in series
     )
 
-    return f"""# Meta-Evo Inspected Dataset & Runtime Projection Report
+    return f"""# Mykra Inspected Dataset & Runtime Projection Report
 
 - **Engine:** `{report["engine"]}` (`{tp["threads"]}` threads)
 - **Reference Filter Mode:** `{tp["ref_filter_mode"]}`
@@ -1381,7 +1381,7 @@ def _write_check_csvs(csv_dir: Path, report: dict) -> list[Path]:
 
 
 def _run_check_mode(args: argparse.Namespace, paths: list[str]) -> None:
-    out_prefix = Path(args.output_prefix or "meta_evo_check")
+    out_prefix = Path(args.output_prefix or "mykra_check")
     out_prefix.parent.mkdir(parents=True, exist_ok=True)
 
     append_eod = not args.no_eod
@@ -1781,7 +1781,7 @@ def _run_check_mode(args: argparse.Namespace, paths: list[str]) -> None:
     json_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     print(
-        f"=== Meta-Evo Inspected Dataset Check ({report['engine']}) ===\n"
+        f"=== Mykra Inspected Dataset Check ({report['engine']}) ===\n"
         f"  Folder Inventory : {len(paths):,} files ({gz_files:,} gz [{gz_byte_share_pct:.1f}% bytes], {plain_files:,} plain) | Disk: {_fmt_bytes(total_disk_bytes)} -> {est_total_bp / 1e9:,.2f} Gbp ({seq_bp_per_disk_byte:.2f} bp/disk-byte)\n"
         f"  Contig & Quality : N50={contig_n50_bp:,} bp (median={median_contig_bp:,} bp) | Keep={keep_rate * 100.0:.1f}%, DropRef={qual_st['chunks_dropped_ref']}, DropSim={qual_st['chunks_dropped_similar']}, DropN={qual_st['chunks_dropped_n']}, DropShort={qual_st['chunks_dropped_short']} | GC={gc_pct:.1f}%, N={n_pct:.3f}%\n"
         f"  E2E Speed ({args.threads}T)   : No Filter = {eff_no:,.1f} seq MB/s ({disk_in_mb_s_no:,.1f} disk MB/s) | With Filter = {eff_wf:,.1f} seq MB/s ({disk_in_mb_s_wf:,.1f} disk MB/s, {overhead_pct:+.1f}%)\n"
@@ -2029,7 +2029,7 @@ def cmd_inspect(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Meta-Evo FASTA -> Megatron-Core preprocessor")
+    parser = argparse.ArgumentParser(description="Mykra FASTA -> Megatron-Core preprocessor")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_ref = sub.add_parser("build-ref", help="Build FracMinHash reference k-mer index (.kidx)")

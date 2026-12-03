@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Meta-Evo Pre-Flight Training Check
+# Mykra Pre-Flight Training Check
 #
 # Run BEFORE submitting a 256-node JUWELS Booster job (or local A100 run) to catch
 # config/divisibility errors, missing paths, corrupt .bin/.idx shards, or container
@@ -11,7 +11,7 @@
 #   CONTAINER_IMAGE=/p/project/.../ngc_pytorch_25.02-py3.sif \
 #   MEGATRON_DIR=/p/project/.../Megatron-LM \
 #   DATA_PATH_FILE=/p/scratch/.../metagenome_megatron_data_paths.txt \
-#   CHECKPOINT_DIR=/p/scratch/.../ckpts/meta_evo_3b_8k \
+#   CHECKPOINT_DIR=/p/scratch/.../ckpts/mykra_3b_8k \
 #   bash train/preflight_check.sh
 #
 # Pass `--check-gpu` on a GPU node/server to also test PyTorch CUDA + BF16 + TE/FlashAttention.
@@ -35,7 +35,7 @@ warn() { echo "  [WARN] $*"; }
 fail() { echo "  [FAIL] $*" >&2; FAILURES=$((FAILURES + 1)); }
 
 echo "=========================================================================="
-echo "Meta-Evo Pre-Flight Check (${NODES} nodes x ${GPUS_PER_NODE} GPUs = ${WORLD_SIZE} GPUs)"
+echo "Mykra Pre-Flight Check (${NODES} nodes x ${GPUS_PER_NODE} GPUs = ${WORLD_SIZE} GPUs)"
 echo "=========================================================================="
 
 # Resolve DATA_PATH from DATA_PATH_FILE if given
@@ -105,10 +105,10 @@ fi
 # 3. Dataset Shard (.bin / .idx) Integrity Validation
 # ------------------------------------------------------------------------------
 echo "[3/5] Validating Megatron .bin/.idx dataset shards..."
-if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
-  INSPECT_CMD=("${REPO_DIR}/rust/target/release/meta-evo-prep" inspect)
+if [[ -x "${REPO_DIR}/rust/target/release/mykra-prep" ]]; then
+  INSPECT_CMD=("${REPO_DIR}/rust/target/release/mykra-prep" inspect)
 else
-  INSPECT_CMD=(python3 "${REPO_DIR}/python/meta_evo_prep.py" inspect)
+  INSPECT_CMD=(python3 "${REPO_DIR}/python/mykra_prep.py" inspect)
 fi
 
 if [[ -z "${DATA_PATH:-}" ]]; then

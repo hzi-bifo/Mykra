@@ -47,7 +47,7 @@ flowchart LR
      --output-dir local_smoke_run/exported_hf \
      --model-size 350m --seq-length 4096
 
-   python3 eval/eval_meta_evo.py generate \
+   python3 eval/eval_mykra.py generate \
      --model-dir local_smoke_run/exported_hf \
      --prompt "ATGAAAGCGIL" --max-new-tokens 64
    ```
@@ -62,7 +62,7 @@ flowchart LR
 
 1. **Auf einem JUWELS-Booster-Login-Node (hat Internetzugang) Container + Tools bauen:**
    ```bash
-   export PROJECT_DIR=/p/project/<YOUR_JSC_ACCOUNT>/meta-evo
+   export PROJECT_DIR=/p/project/<YOUR_JSC_ACCOUNT>/mykra
    mkdir -p "${PROJECT_DIR}"
    cd "${PROJECT_DIR}"
    git clone https://github.com/hzi-bifo/Mykra.git
@@ -77,12 +77,12 @@ flowchart LR
      --k 31 --scaled 10 --threads 16
 
    # Optional: Eigene Benchmark-/Holdout-Genome ebenfalls ausschließen (Data-Leakage-Schutz!)
-   ./rust/target/release/meta-evo-prep build-ref \
+   ./rust/target/release/mykra-prep build-ref \
      --input "${PROJECT_DIR}/eval_panels/prokaryotic_holdout.fna.gz" \
      --output "${PROJECT_DIR}/ref_db/holdout.kidx" \
      --k 31 --scaled 10 --threads 16
 
-   ./rust/target/release/meta-evo-prep merge-ref \
+   ./rust/target/release/mykra-prep merge-ref \
      --input "${PROJECT_DIR}/ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx" \
              "${PROJECT_DIR}/ref_db/holdout.kidx" \
      --output "${PROJECT_DIR}/ref_db/exclude_all.kidx"
@@ -142,7 +142,7 @@ flowchart LR
      CONTAINER_IMAGE=${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif \
      MEGATRON_DIR=${PROJECT_DIR}/env/Megatron-LM \
      DATA_PATH_FILE=/p/scratch/<YOUR_JSC_ACCOUNT>/data/metagenome_8k_megatron_data_paths.txt \
-     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_8k \
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_8k \
      bash train/preflight_check.sh
    ```
 2. **2-Node (8-GPU) InfiniBand + Apptainer NCCL BF16 AllReduce Test (~2 Min.):**
@@ -177,8 +177,8 @@ flowchart LR
      CONTAINER_IMAGE=${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif,\
      MEGATRON_DIR=${PROJECT_DIR}/env/Megatron-LM,\
      DATA_PATH_FILE=/p/scratch/<YOUR_JSC_ACCOUNT>/data/metagenome_8k_megatron_data_paths.txt,\
-     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_8k,\
-     CKPT_ARCHIVE_DIR=${PROJECT_DIR}/archive/meta_evo_3b_8k \
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_8k,\
+     CKPT_ARCHIVE_DIR=${PROJECT_DIR}/archive/mykra_3b_8k \
      train/train_juwels_booster.sbatch
    ```
    *(Hinweis: Falls JSC für 256 Knoten `--partition=largebooster` verlangt, einfach beim `sbatch`-Aufruf ergänzen.)*
@@ -186,14 +186,14 @@ flowchart LR
    - **TensorBoard per SSH-Tunnel:**
      ```bash
      CONTAINER_IMAGE=${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif \
-       bash scripts/launch_tensorboard.sh /p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_8k
+       bash scripts/launch_tensorboard.sh /p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_8k
      ```
    - **Checkpoint-Status & Log-Kurven prüfen:**
      ```bash
-     python3 scripts/manage_checkpoints.py status /p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_8k
+     python3 scripts/manage_checkpoints.py status /p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_8k
      python3 scripts/manage_checkpoints.py parse-logs logs --summary-md progress.md
      ```
-   - **Früher Biologie-Check bei Step `5,000` und `20,000`:** Checkpoint mit `scripts/export_checkpoint.py` exportieren und `eval/eval_meta_evo.py zero-shot-cds` starten – die Trennung zwischen synonymen Mutationen und vorzeitigen Stop-Codons (`AUROC > 0.75`) bestätigt frühzeitig, dass Leseraster und Einzelbasen-Repräsentationen gelernt werden.
+   - **Früher Biologie-Check bei Step `5,000` und `20,000`:** Checkpoint mit `scripts/export_checkpoint.py` exportieren und `eval/eval_mykra.py zero-shot-cds` starten – die Trennung zwischen synonymen Mutationen und vorzeitigen Stop-Codons (`AUROC > 0.75`) bestätigt frühzeitig, dass Leseraster und Einzelbasen-Repräsentationen gelernt werden.
 
 ---
 
@@ -205,8 +205,8 @@ flowchart LR
    ```bash
    # Zuerst Pre-Flight-Check für Stage 2a:
    NODES=256 GPUS_PER_NODE=4 STAGE=extend64k \
-     LOAD_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_8k \
-     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_64k \
+     LOAD_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_8k \
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_64k \
      DATA_PATH_FILE=/p/scratch/<YOUR_JSC_ACCOUNT>/data/metagenome_64k_megatron_data_paths.txt \
      CONTAINER_IMAGE=${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif \
      MEGATRON_DIR=${PROJECT_DIR}/env/Megatron-LM \
@@ -215,16 +215,16 @@ flowchart LR
    # Start Stage 2a:
    sbatch --account=<YOUR_JSC_ACCOUNT> \
      --export=ALL,STAGE=extend64k,\
-     LOAD_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_8k,\
-     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/meta_evo_3b_64k,\
-     CKPT_ARCHIVE_DIR=${PROJECT_DIR}/archive/meta_evo_3b_64k,\
+     LOAD_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_8k,\
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_ACCOUNT>/ckpts/mykra_3b_64k,\
+     CKPT_ARCHIVE_DIR=${PROJECT_DIR}/archive/mykra_3b_64k,\
      DATA_PATH_FILE=/p/scratch/<YOUR_JSC_ACCOUNT>/data/metagenome_64k_megatron_data_paths.txt,\
      CONTAINER_IMAGE=${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif,\
      MEGATRON_DIR=${PROJECT_DIR}/env/Megatron-LM \
      train/train_juwels_booster.sbatch
    ```
 2. **Stage 2b — `131,072 bp` (`5,000` Steps $\approx 168\text{ Gbp}$, `LR=3e-5`):**
-   Identischer Aufruf mit `STAGE=extend128k`, `LOAD_DIR=.../meta_evo_3b_64k`, `CHECKPOINT_DIR=.../meta_evo_3b_128k` und `DATA_PATH_FILE=.../metagenome_128k_megatron_data_paths.txt`.
+   Identischer Aufruf mit `STAGE=extend128k`, `LOAD_DIR=.../mykra_3b_64k`, `CHECKPOINT_DIR=.../mykra_3b_128k` und `DATA_PATH_FILE=.../metagenome_128k_megatron_data_paths.txt`.
 
 ---
 
@@ -236,14 +236,14 @@ flowchart LR
    ```bash
    apptainer exec "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \
      python3 scripts/export_checkpoint.py \
-       --checkpoint "${PROJECT_DIR}/archive/meta_evo_3b_128k" \
+       --checkpoint "${PROJECT_DIR}/archive/mykra_3b_128k" \
        --output-dir "${PROJECT_DIR}/release/Mykra-3B-128k" \
        --model-size 3b --seq-length 131072 --rotary-base 10000000
    ```
 2. **Holdout-Perplexity & Bits-per-Base (BPB) berechnen:**
    ```bash
    apptainer exec --nv "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \
-     python3 eval/eval_meta_evo.py perplexity \
+     python3 eval/eval_mykra.py perplexity \
        --model-dir "${PROJECT_DIR}/release/Mykra-3B-128k" \
        --panel bacteria="${PROJECT_DIR}/eval_panels/heldout_bacteria.fna.gz" \
        --panel archaea="${PROJECT_DIR}/eval_panels/heldout_archaea.fna.gz" \
@@ -253,14 +253,14 @@ flowchart LR
 3. **Zero-Shot CDS Log-Likelihood-Scoring & Embeddings berechnen:**
    ```bash
    apptainer exec --nv "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \
-     python3 eval/eval_meta_evo.py zero-shot-cds \
+     python3 eval/eval_mykra.py zero-shot-cds \
        --model-dir "${PROJECT_DIR}/release/Mykra-3B-128k" \
        --cds-fasta "${PROJECT_DIR}/eval_panels/prokaryotic_cds_holdout.fna" \
        --output-dir "${PROJECT_DIR}/release/eval_cds"
 
    apptainer exec --nv "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \
-     python3 eval/eval_meta_evo.py embed \
-       --model-dir "${PROJECT_DIR}/release/Meta-Evo-3B-128k" \
+     python3 eval/eval_mykra.py embed \
+       --model-dir "${PROJECT_DIR}/release/Mykra-3B-128k" \
        --fasta "${PROJECT_DIR}/eval_panels/metagenome_contigs.fna" \
        --output "${PROJECT_DIR}/release/eval_embeddings/contig_embeddings.npz"
    ```
