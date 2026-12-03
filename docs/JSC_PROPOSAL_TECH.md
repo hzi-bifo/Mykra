@@ -1,107 +1,135 @@
-# Technischer Teil — Rechenzeitantrag JUWELS Booster (Meta-Evo 3B)
+# Technischer Teil — Zweistufiger Rechenzeitantrag JUWELS Booster (Meta-Evo 3B)
 
-Ausformulierte Vorlage für die technischen Abschnitte des JSC-Rechenzeitantrags (**Rechenzeitbedarf, Software & Parallelisierung, Skalierung, Speicherbedarf und Datenmanagement**), exakt abgestimmt auf **128 Knoten × 4 NVIDIA A100 40 GB (512 GPUs)** des **JUWELS Booster** (je Knoten: 2× AMD EPYC 7402 = 48 physische Kerne, 512 GB RAM, 4× InfiniBand HDR200) im Zeitraum **07.12.2026 bis 31.01.2027 (56 Kalendertage / 8 Wochen)**.
+Ausformulierte Vorlage für einen **zweistufigen (Two-Tiered) JSC-Rechenzeitantrag** auf dem **JUWELS Booster** (936 Knoten gesamt; je Knoten 4× NVIDIA A100 40 GB, 2× AMD EPYC 7402 = 48 physische Kerne, 512 GB RAM, 4× InfiniBand HDR200) für den Zeitraum **Montag, 07.12.2026 bis Sonntag, 31.01.2027 (exakt 56 Kalendertage / 8,0 Wochen)**:
+
+- **Option 1 (Basis-Stufe — Eigenes Kuratiertes Set + Öffentliches SPIRE v1):** **128 Knoten × 4 A100 (`512 GPUs`)** in der regulären Partition `booster` (**19.500 Node-h / 78.000 GPU-h**).
+- **Option 2 (Ausbau-Stufe — inkl. Private SPIRE-2 über Harvard/EMBL-Kooperation, ~3× größerer Korpus):** **512 Knoten × 4 A100 (`2.048 GPUs`)** in der Partition `largebooster` (**58.000 Node-h / 232.000 GPU-h**).
 
 ---
 
-## 1. Rechenzeitbedarf
+## 1. Rechenzeitbedarf (Zweistufiges Antragskonzept)
+
+### Warum ein zweistufiger Antrag? (Kopplung an SPIRE-1 vs. Private SPIRE-2)
+Um die beantragte Rechenzeit strikt bedarfsgerecht an das tatsächlich verfügbare, nicht-redundante Sequenzvolumen zu koppeln, beantragen wir zwei klar abgegrenzte Ausbaustufen innerhalb desselben **56-Tage-Projektfensters (`07.12.2026 – 31.01.2027`)**:
+
+1. **Option 1 — Basis-Datensatz (Eigenes HZI-Set + Öffentliches SPIRE v1) auf `128 Knoten (512 GPUs)`:**
+   Kombiniert unsere kuratierten prokaryotischen/viralen Sammlungen mit dem öffentlichen **SPIRE v1**-Katalog (*Searchable Planetary-scale mIcrobiome REsource*, EMBL; ~99.000 Metagenom-Proben, ~1,16 Mio. MAGs, ~16 Tbp assemblierte Contigs). Nach strengem Qualitäts-, Redundanz- und Biosafety-Filtering (Ausschluss eukaryotischer Viren) verbleiben **ca. 1,2–1,5 TB** hochdiverse, nicht-redundante Binär-Shards (`1 Byte/bp`), auf denen wir Meta-Evo (3,02 Mrd. Parameter) über **~1,18 Billionen Nukleotide (`1,18 Tbp`)** trainieren. Hierfür sind **128 Knoten (512 GPUs)** optimal dimensioniert (**19.500 Node-h / 78.000 GPU-h**).
+2. **Option 2 — Erweiterter Datensatz inkl. Private SPIRE-2 (Kooperation mit Harvard / EMBL) auf `512 Knoten (2.048 GPUs)`:**
+   Über eine geplante Kooperation mit Gruppen an **EMBL und Harvard** besteht die Aussicht auf Zugang zum erweiterten, noch unveröffentlichten **SPIRE-2**-Datensatz, der mit **rund 3-fachem Umfang** (~300.000 Proben, ~3,5 Mio. MAGs, ~45–50 Tbp assemblierte Contigs) die derzeit weltweit größte planetare Mikrobiom-Ressource darstellt. Nach identischer Qualitäts- und Redundanzfilterung liefert SPIRE-2 **ca. 3,6–4,5 TB** nicht-redundante Sequenz-Shards.
+   - **Warum SPIRE-2 zwingend ~2.048 GPUs (`512 Knoten`) erfordert – und umgekehrt 2.048 GPUs erst mit SPIRE-2 sinnvoll sind:** Auf dem kleineren SPIRE-1-Korpus würden 2.048 GPUs lediglich zu unnötigem Mehrfach-Epoching redundanter Spezies führen. Umgekehrt erfordert die **3-fache phylogenetische Diversität von SPIRE-2** ein proportional **3× höheres Trainingsvolumen von `~3,54 Tbp`**, um Untertraining zu vermeiden und seltene Umwelt-Clades tatsächlich zu modellieren. Auf nur 128 Knoten würde sich die reine Volllast-Rechenzeit auf fast ~460 Stunden (~20 verkettete 24h-Jobs inkl. Queue-Wartezeiten) strecken und das **56-Tage-Fenster bis Ende Januar sprengen**. Mit **512 Knoten (`2.048 GPUs` in `largebooster`)** sinkt die reine Volllast-Wandzeit für alle drei Trainingsstufen trotz 3-facher Datenmenge auf **nur ~113 Stunden (5–6 koordinierte 24h-Slots)** und ist damit bis 31.01.2027 zuverlässig abschließbar (**58.000 Node-h / 232.000 GPU-h**).
+
+---
 
 ### Wie viel Rechenzeit wird für welchen Zeitraum benötigt?
 
-- **Beantragter Projektzeitraum:** **Montag, 07.12.2026 bis Sonntag, 31.01.2027** (**exakt 56 Kalendertage / 8,0 Wochen**), gegliedert in:
-  - **2 Vorbereitungstage (`07.12. – 08.12.2026`):** Bulk-Datentransfer auf JUWELS, Bereitstellung des NGC-Apptainer-Containers sowie CPU-basiertes Streaming-Filtering und Binarisierung (`.bin`/`.idx`-Shards).
-  - **54 aktive GPU-Betriebstage (`09.12.2026 – 31.01.2027`):** Produktive Trainings-, Kontext-Erweiterungs- und Evaluationsläufe auf bis zu **128 Booster-Knoten (512 GPUs)** in der regulären `booster`-Partition.
-- **Beantragtes Rechenzeitkontingent:** **19.500 Booster-Node-Stunden** (**78.000 GPU-Stunden** bzw. **936.000 Core-Stunden** bei 48 physischen CPU-Kernen pro Knoten). Auf 128 Knoten entspricht dies **~152,5 Stunden reiner Volllast-Wandzeit (~6,4 Volllast-Tage)**, die sich über **7–8 verkettete 24h-Slurm-Läufe** inkl. normaler Queue-Wartezeiten und Zwischen-Validierungen entspannt und fehlertolerant auf das 54-Tage-Rechenfenster verteilen. *(Zum Vergleich: 1 Volllast-Tag auf 128 Knoten entspricht 3.072 Node-h / 12.288 GPU-h; das beantragte Kontingent belegt damit im Mittel nur ca. 11,8 % einer 128-Knoten-Dauerbelegung über die 54 Rechentage.)*
+- **Gesamtzeitraum (beide Optionen):** **Montag, 07.12.2026 – Sonntag, 31.01.2027 (56 Kalendertage / 8,0 Wochen)**
+  - **Option 1 (`128 Knoten / 512 GPUs`):** **2 Tage** Datentransfer & Binarisierung (`07.–08.12.2026`) + **54 GPU-Betriebstage** (`09.12.2026 – 31.01.2027`) = **19.500 Node-h (78.000 GPU-h / 936.000 Core-h)**.
+  - **Option 2 (`512 Knoten / 2.048 GPUs`, bei SPIRE-2-Freigabe):** **3–4 Tage** Datentransfer & parallele Binarisierung für das 3× größere Archiv (`07.–10.12.2026`) + **52 GPU-Betriebstage** (`11.12.2026 – 31.01.2027`) = **58.000 Node-h (232.000 GPU-h / 2.784.000 Core-h)**.
 
-Das Gesamttrainingsvolumen für **Meta-Evo (3,02 Mrd. Parameter)** umfasst **ca. 1,18 Billionen Nukleotide (1,18 Tbp)**:
-1. **Stage 1 — Basis-Pretraining (`8.192 bp` Kontextlänge, `128 Knoten / 512 GPUs`):** `100.000` Optimierungsschritte bei Global Batch Size `1.024` (`MBS=1`, `DP=512`, `grad_accum=2`; $8{,}39\text{ Mbp/Schritt} = 838{,}9\text{ Gbp}$). Bei selektiver Aktivierungs-Rekomputation ($\approx 6{,}2\, N D \approx 1{,}57 \times 10^{22}\text{ FLOPs}$) und konservativ ~150–160 TFLOP/s pro A100 GPU (~50 % BF16-MFU inkl. I/O-, Evaluations- und Requeue-Overhead) ergibt sich ein Bedarf von **8.000 Node-h (32.000 GPU-h; ~62,5 h Wandzeit = 3× 24h-Slot)**.
-2. **Stage 2a — Kontext-Erweiterung auf `65.536 bp` (`128 Knoten / 512 GPUs`, `CP=4`):** `10.000` Schritte bei Global Batch Size `256` (`MBS=1`, `CP=4`, `DP=128`, `grad_accum=2`; $16{,}78\text{ Mbp/Schritt} = 167{,}8\text{ Gbp}$). Unter Einschluss der quadratischen Kausal-Attention-Terme und vollständiger Aktivierungs-Rekomputation ($\approx 60{,}4\text{ GFLOP/Token} \rightarrow 1{,}01 \times 10^{22}\text{ FLOPs}$, ~175 TFLOP/s/GPU Hardware-Durchsatz dank FlashAttention-2) ergibt sich ein Bedarf von **4.000 Node-h (16.000 GPU-h; ~31 h Wandzeit = 2× 24h-Slot)**.
-3. **Stage 2b — Kontext-Erweiterung auf `131.072 bp` (`128 Knoten / 512 GPUs`, `CP=4`):** `5.000` Schritte bei Global Batch Size `256` (`MBS=1`, `CP=4`, `DP=128`, `grad_accum=2`; $33{,}55\text{ Mbp/Schritt} = 167{,}8\text{ Gbp}$; $\approx 96{,}7\text{ GFLOP/Token} \rightarrow 1{,}62 \times 10^{22}\text{ FLOPs}$), entsprechend **6.250 Node-h (25.000 GPU-h; ~49 h Wandzeit = 2–3× 24h-Slot)**.
-4. **Pilot-/Skalierungstests, Daten-Blending-Ablationen & Evaluation:** **1.250 Node-h (5.000 GPU-h)** für initiale 2–128-Knoten-Verifikationsläufe (`09.12.–13.12.2026`) sowie abschließende Clade-Perplexity- und Zero-Shot-Benchmarks (`Ende Januar 2027`).
+#### Übersichtstabelle Option 1 (Eigenes Set + Public SPIRE v1 — `128 Knoten / 512 GPUs`, Partition `booster`)
 
-| Projektphase & Zeitraum (`56 Tage gesamt`) | Kontext & Parallelität | Knoten × GPUs | Schritte (Tokens) | Wandzeit auf Zielgröße | Node-h | GPU-h | Core-h (48c) |
+| Projektphase & Zeitraum (`56 d`) | Kontext & Parallelität | Knoten × GPUs | Batch & Schritte (Tokens) | Wandzeit auf 128 N | Node-h | GPU-h | Core-h (48c) |
 | :--- | :--- | :---: | :---: | :---: | ---: | ---: | ---: |
-| **Prep & Transfer (`07.12.–08.12.`, 2 d)** | Offline-Transfer & Sharding | Login / CPU | Rohdaten $\rightarrow$ `.bin`/`.idx` | ~24–48 h (kein GPU-Bedarf) | 0 | 0 | 0 |
-| **Pilot & Skalierung (`09.12.–14.12.`, 6 d)** | `8k`, `DP=8..512` | 2–128 × 4 | NCCL- & Kurzläufe | 0,5–8 h | 1.000 | 4.000 | 48.000 |
-| **Stage 1 Pretraining (`15.12.–05.01.`, 22 d)** | `8k`, `CP=1, DP=512` | **128 × 4 (512)** | 100.000 (`839 Gbp`) | **~62,5 h** (3× 24h-Slot) | 8.000 | 32.000 | 384.000 |
-| **Stage 2a Extension (`06.01.–16.01.`, 11 d)** | `64k`, `CP=4, DP=128` | **128 × 4 (512)** | 10.000 (`168 Gbp`) | **~31,3 h** (2× 24h-Slot) | 4.000 | 16.000 | 192.000 |
-| **Stage 2b Extension (`17.01.–27.01.`, 11 d)** | `128k`, `CP=4, DP=128` | **128 × 4 (512)** | 5.000 (`168 Gbp`) | **~48,8 h** (2–3× 24h-Slot) | 6.250 | 25.000 | 300.000 |
-| **Bio-/Biosafety-Eval (`28.01.–31.01.`, 4 d)** | Inferenz BF16 (`8k–128k`) | 1–4 × 4 | Holdout-Panels | 1–6 h | 250 | 1.000 | 12.000 |
-| **Gesamtsumme (`07.12.2026 – 31.01.2027`)** | **2 d Prep + 54 d Compute** | **max. 128 × 4** | **~1,18 Tbp** | **~152,5 h Volllast** | **19.500** | **78.000** | **936.000** |
+| **Prep & Transfer (`07.–08.12.`, 2 d)** | Offline-Transfer & Sharding | Login / CPU | ~1,5–3 TB `.gz` $\rightarrow$ `.bin` | ~24–48 h (0 GPU-h) | 0 | 0 | 0 |
+| **Pilot & Skalierung (`09.–14.12.`, 6 d)** | `8k`, `DP=8..512` | 2–128 × 4 | NCCL- & Kurzläufe | 0,5–8 h | 1.000 | 4.000 | 48.000 |
+| **Stage 1 Pretraining (`15.12.–05.01.`)** | `8k`, `CP=1, DP=512` | **128 × 4 (512)** | `GBS=1024`, 100k (`839 Gbp`) | **~62,5 h** (3× 24h) | 8.000 | 32.000 | 384.000 |
+| **Stage 2a Extension (`06.01.–16.01.`)** | `64k`, `CP=4, DP=128` | **128 × 4 (512)** | `GBS=256`, 10k (`168 Gbp`) | **~31,3 h** (2× 24h) | 4.000 | 16.000 | 192.000 |
+| **Stage 2b Extension (`17.01.–27.01.`)** | `128k`, `CP=4, DP=128` | **128 × 4 (512)** | `GBS=256`, 5k (`168 Gbp`) | **~48,8 h** (2–3× 24h) | 6.250 | 25.000 | 300.000 |
+| **Bio-/Biosafety-Eval (`28.–31.01.`)** | Inferenz BF16 (`8k–128k`) | 1–4 × 4 | Holdout-Panels | 1–6 h | 250 | 1.000 | 12.000 |
+| **Summe Option 1 (SPIRE v1)** | **2 d Prep + 54 d Compute** | **max. 128 × 4** | **~1,18 Tbp** | **~152,5 h Volllast** | **19.500** | **78.000** | **936.000** |
+
+#### Übersichtstabelle Option 2 (inkl. Private SPIRE-2 via Harvard/EMBL — `512 Knoten / 2.048 GPUs`, Partition `largebooster`)
+
+| Projektphase & Zeitraum (`56 d`) | Kontext & Parallelität | Knoten × GPUs | Batch & Schritte (Tokens) | Wandzeit auf 512 N | Node-h | GPU-h | Core-h (48c) |
+| :--- | :--- | :---: | :---: | :---: | ---: | ---: | ---: |
+| **Prep & Transfer (`07.–10.12.`, 4 d)** | Bulk-Transfer & Sharding | Login / CPU | ~5–8 TB `.gz` $\rightarrow$ `.bin` | ~48–72 h (0 GPU-h) | 0 | 0 | 0 |
+| **Pilot & 512N-Check (`11.–16.12.`, 6 d)** | `8k`, `DP=8..2048` | 2–512 × 4 | NCCL-, Scaling- & Blend-Tests | 0,5–6 h | 2.750 | 11.000 | 132.000 |
+| **Stage 1 Pretraining (`17.12.–06.01.`)** | `8k`, `CP=1, DP=2048` | **512 × 4 (2.048)** | `GBS=2048`, 150k (**`2,52 Tbp`**) | **~46,9 h** (2× 24h) | 24.000 | 96.000 | 1.152.000 |
+| **Stage 2a Extension (`07.01.–16.01.`)** | `64k`, `CP=4, DP=512` | **512 × 4 (2.048)** | `GBS=512`, 15k (**`503 Gbp`**) | **~23,4 h** (1× 24h) | 12.000 | 48.000 | 576.000 |
+| **Stage 2b Extension (`17.01.–27.01.`)** | `128k`, `CP=4, DP=512` | **512 × 4 (2.048)** | `GBS=512`, 7,5k (**`503 Gbp`**) | **~36,6 h** (2× 24h) | 18.750 | 75.000 | 900.000 |
+| **Bio-/Biosafety-Eval (`28.–31.01.`)** | Inferenz BF16 (`8k–128k`) | 1–8 × 4 | Erweiterte SPIRE-2-Panels | 2–8 h | 500 | 2.000 | 24.000 |
+| **Summe Option 2 (SPIRE-2, 3×)** | **4 d Prep + 52 d Compute** | **max. 512 × 4** | **~3,54 Tbp (3×)** | **~113 h Volllast** | **58.000** | **232.000** | **2.784.000** |
+
+*(FLOP-Grundlage beider Stufen: Stage 1 mit selektiver Rekomputation $\approx 18{,}7\text{ GFLOP/Token}$; Stage 2a bei `64k` inkl. quadratischer Kausal-Attention & voller Rekomputation $\approx 60{,}4\text{ GFLOP/Token}$; Stage 2b bei `128k` $\approx 96{,}7\text{ GFLOP/Token}$.)*
 
 ---
 
 ## 2. Genutzte Codes, Frameworks und Tools
 
-- **Trainings-Framework:** Wir nutzen das etablierte und auf Multi-Node-A100/InfiniBand-Systemen umfassend evaluierte **NVIDIA Megatron-Core / Megatron-LM** (`core_r0.11.0`) innerhalb offizieller **NVIDIA NGC PyTorch Container** (`nvcr.io/nvidia/pytorch:25.02-py3`, konvertiert nach **Apptainer `.sif`**).
+- **Trainings-Framework:** Wir nutzen das etablierte und auf Multi-Node-A100/InfiniBand-Systemen bis hin zu tausenden GPUs bewährte **NVIDIA Megatron-Core / Megatron-LM** (`core_r0.11.0`) innerhalb offizieller **NVIDIA NGC PyTorch Container** (`nvcr.io/nvidia/pytorch:25.02-py3`, konvertiert nach **Apptainer `.sif`**).
 - **Kernel & Kommunikation:** **PyTorch 2.x** (reines **BF16** Mixed-Precision mit FP32-Master-Gewichten und FP32-Gradientenakkumulation, kein FP8), **Transformer Engine**, **FlashAttention-2** (`--attention-backend flash`), **NCCL** über InfiniBand HDR200 (`ib0`, IPoIB-Master mit `i`-Suffix auf JUWELS) sowie **Slurm (`srun` + PMIx)** mit automatischem Signal-Handling (`--signal=B:TERM@300`) und `scontrol requeue`.
-- **Datenvorbereitung & Evaluation:** Eigenentwickeltes, vollständig getestetes **Rust-Streaming-CLI (`meta-evo-prep`)** ohne externe Abhängigkeiten für schnelles FASTA-Chunking, kanonisches 31-mer FracMinHash-Biosafety-Filtering (Ausschluss eukaryotischer Viren) und direkte Erzeugung von Megatron-`MMapIndexedDataset`-Shards (`.bin`/`.idx`), ergänzt um **TensorBoard** sowie Skripte für Checkpoint-Rotation, HuggingFace-BF16-Export und Zero-Shot-Evaluation.
+- **Datenvorbereitung & Monitoring:** Eigenentwickeltes, vollständig getestetes **Rust-Streaming-CLI (`meta-evo-prep`)** ohne externe Abhängigkeiten für FASTA-Chunking, kanonisches 31-mer FracMinHash-Biosafety-Filtering (Ausschluss eukaryotischer Viren) und direkte Erzeugung von Megatron-`MMapIndexedDataset`-Shards (`.bin`/`.idx`), ergänzt um **TensorBoard**, automatisches Checkpoint-Pruning und Zero-Shot-Evaluationswerkzeuge.
 
 ---
 
 ## 3. Parallelisierung & Single-Node-Performance/-Nutzung
 
-### Parallelisierungsstrategie
-Da ein 3,02B-Modell (`30` Layer, `H=3072`, SwiGLU `FFN=8192`, Grouped-Query Attention `24` Q-Heads / `8` KV-Groups) in BF16 lediglich **6,05 GB** für Parameter benötigt, setzen wir bewusst **`TP = 1` und `PP = 1`** ein. Dies eliminiert Pipeline-Bubbles und schichtweise Tensor-Parallel-AllReduces vollständig:
-- **Stage 1 (`8.192 bp`, 128 Knoten / 512 GPUs):** Reine **Datenparallelität (`DP = 512`)** mit dem **Megatron Distributed Optimizer** (`--use-distributed-optimizer`). Die 36,3 GB großen FP32-Master-Gewichte und Adam-Zustände ($m, v$) werden gleichmäßig über alle `512` Ränge verteilt (**nur 0,07 GB/GPU**), während Gradient-ReduceScatter und Parameter-AllGather über Bucket-Overlap (`--overlap-grad-reduce --overlap-param-gather`) mit der Rückwärtsrechnung überlappt werden (`grad_accum = 2` Mikro-Schritte pro Optimizer-Update).
-- **Stage 2 (`65.536 bp` & `131.072 bp`, 128 Knoten / 512 GPUs):** Hybride **2D-Parallelisierung (`CP = 4 × DP = 128`)**. Die **Context Parallelism (`CP = 4`, Ring-Attention)** wird strikt **knotenintern** über die 4 GPUs eines Booster-Knotens ausgeführt und nutzt ausschließlich die schnelle **NVLink-3.0-Verbindung (600 GB/s)**, sodass jede GPU nur `16.384` bzw. `32.768` Tokens im Speicher hält. Über das **InfiniBand-HDR200-Netzwerk** zwischen den 128 Knoten laufen weiterhin ausschließlich die kompakten Datenparallel-Kollektive (`grad_accum = 2`).
+### Parallelisierungsstrategie (`512 GPUs` in Option 1 vs. `2.048 GPUs` in Option 2)
+Da das 3,02B-Modell (`30` Layer, `H=3072`, SwiGLU `FFN=8192`, Grouped-Query Attention `24` Q-Heads / `8` KV-Groups) in BF16 lediglich **6,05 GB** für Gewichte belegt, setzen wir in **beiden Optionen `TP = 1` und `PP = 1`** ein (keine Pipeline-Bubbles, keine schichtweisen Tensor-Parallel-AllReduces):
+- **Stage 1 (`8.192 bp`):** Reine **Datenparallelität** mit dem **Megatron Distributed Optimizer** (`--use-distributed-optimizer --overlap-grad-reduce --overlap-param-gather`):
+  - *Option 1 (`128 Knoten / 512 GPUs`):* `DP = 512`, `MBS = 1`, `GBS = 1.024` (`grad_accum = 2`; Optimizer-State nur **0,07 GB/GPU**).
+  - *Option 2 (`512 Knoten / 2.048 GPUs`):* `DP = 2.048`, `MBS = 1`, `GBS = 2.048` (`grad_accum = 1`, `16,78 Mbp/Schritt` – für ein `3,54 Tbp`-Training ideal im kritischen Batch-Größen-Regime; Optimizer-State sinkt auf **0,02 GB/GPU**).
+- **Stage 2 (`65.536 bp` & `131.072 bp`):** Hybride **2D-Parallelisierung (`CP = 4 × DP`)**:
+  - Die Ring-Attention der **Context Parallelism (`CP = 4`)** läuft strikt **knotenintern** über die 4 GPUs jedes Booster-Knotens via **NVLink 3.0 (600 GB/s)** (`16k` bzw. `32k` Tokens/GPU).
+  - Zwischen den Knoten laufen über InfiniBand HDR200 ausschließlich Datenparallel-Kollektive (`DP = 128`, `GBS = 256` in Option 1; `DP = 512`, `GBS = 512` in Option 2).
 
 ### Single-Node-Performance und Ressourcenauslastung
-Jeder JUWELS-Booster-Knoten wird zu **100 % ausgelastet**:
-- **GPUs:** `4 MPI/Slurm-Tasks pro Knoten` (`--ntasks-per-node=4 --gres=gpu:4`), strikt 1 Prozess pro A100-40GB-GPU. Durch FlashAttention-2, GQA (3:1), fusionierte RMSNorm/SwiGLU-Kernels und `CUDA_DEVICE_MAX_CONNECTIONS=1` erreichen vergleichbare 3B-Llama/Megatron-Konfigurationen auf einem einzelnen Knoten (4× A100 SXM4) **ca. 165–185 TFLOP/s pro GPU** (**53–59 % der theoretischen BF16-Spitzenleistung von 312 TFLOP/s**).
-- **CPU-Kerne:** Alle **48 physischen Kerne** der beiden AMD-EPYC-7402-Prozessoren werden exakt zugewiesen (`4 Tasks × --cpus-per-task=12 = 48 Kerne`, `--threads-per-core=1`, `--cpu-bind=cores`), aufgeteilt auf 4 asynchrone DataLoader-Worker und `OMP_NUM_THREADS=4` pro GPU-Rang.
-- **InfiniBand-HCAs:** Alle **4 HDR200-Adapter (4× 200 Gbit/s = 100 GB/s bidirektional)** pro Knoten werden aktiv für NCCL-Kollektive genutzt (`NCCL_SOCKET_IFNAME=ib0`).
+Jeder JUWELS-Booster-Knoten wird zu **100 % genutzt**:
+- **GPUs:** `4 Slurm-Tasks/Knoten` (`--ntasks-per-node=4 --gres=gpu:4`), 1 Prozess pro A100-40GB-GPU (**~165–185 TFLOP/s/GPU = 53–59 % BF16-MFU** auf 1 Knoten).
+- **CPU-Kerne:** Alle **48 physischen AMD-EPYC-7402-Kerne** pro Knoten (`4 × --cpus-per-task=12 = 48 Kerne`, `--threads-per-core=1`, `--cpu-bind=cores`) für je 4 DataLoader-Worker und `OMP_NUM_THREADS=4`.
+- **InfiniBand-HCAs:** Alle **4 HDR200-Adapter (100 GB/s bidirektional pro Knoten)** aktiv über `ib0`.
 
 ---
 
 ## 4. Produktionsläufe, Jobgrößen und Skalierungsverhalten
 
 ### Geplante Produktionsläufe und Jobgrößen
-- **Produktionsjobgröße:** **128 Knoten × 4 A100 = 512 GPUs** (`6.144` CPU-Kerne) in der Standard-Partition `booster` (keine `largebooster`-Sonderfreigabe erforderlich, wodurch sich Queue-Wartezeiten über Dezember/Januar deutlich verkürzen).
-- **Laufzeiten & Slurm-Verkettung:** Alle Produktionsläufe nutzen die reguläre maximale Wandzeit von **24 Stunden pro Job**. Fünf Minuten vor Ablauf der Wandzeit fängt das Batch-Skript `SIGTERM` ab, sichert einen konsistenten verteilten Checkpoint (`--exit-signal-handler`) und reiht den Job automatisch via `scontrol requeue` wieder ein:
-  - *Stage 1 (`8k`):* ~62,5 h Gesamtlaufzeit = **3 verkettete 24h-Jobs**
-  - *Stage 2a (`64k`):* ~31,3 h Gesamtlaufzeit = **2 verkettete 24h-Jobs**
-  - *Stage 2b (`128k`):* ~48,8 h Gesamtlaufzeit = **2–3 verkettete 24h-Jobs**
+- **Option 1 (`booster`):** **128 Knoten (512 GPUs)**, 24 h Wandzeit mit automatischem Pre-Walltime-Checkpoint + `scontrol requeue` (insgesamt 7–8 Läufe à ≤24 h).
+- **Option 2 (`largebooster`):** **512 Knoten (2.048 GPUs; ~54,7 % des gesamten JUWELS Booster)** in abgestimmten `largebooster`-Zeitfenstern à 24 h (insgesamt **nur 5 Läufe à ≤24 h**: 2× für Stage 1, 1× für Stage 2a, 2× für Stage 2b).
 
-### Skalierungsverhalten und Effizienz bis 128 Knoten (512 GPUs)
-Aufgrund des Verzichts auf knotenübergreifende Tensor- und Pipeline-Parallelität (`TP=1, PP=1`), `grad_accum = 2` (Kommunikation nur nach jedem zweiten Mikro-Schritt!) und der Beschränkung von `CP=4` auf NVLink innerhalb eines Knotens skaliert die Anwendung exzellent bis 128 Knoten:
-- **Kommunikationsvolumen vs. Rechenzeit:** Pro Optimierungsschritt werden im Distributed Optimizer lediglich $2 \times 2 \times 3{,}02\text{B} \approx \mathbf{12{,}1\text{ GB}}$ pro Rang (ReduceScatter der BF16-Gradienten + AllGather der BF16-Gewichte) übertragen. Bei einer Schrittzeit auf 128 Knoten (`grad_accum=2`) von **~2,2–2,4 s** (Stage 1) bzw. **~11–35 s** (Stage 2a/2b) liegt die benötigte effektive Netzwerkbandbreite bei **< 5,5 GB/s** – weniger als **6 % der verfügbaren 100 GB/s InfiniBand-HDR200-Knotenbandbreite**, zudem durch `--overlap-grad-reduce` hinter dem zweiten Backward-Mikroschritt verborgen.
-- **Skalierungseffizienz:** Von 1 Knoten (4 GPUs) über 16 und 64 Knoten bis auf die Zielgröße von **128 Knoten (512 GPUs)** liegt die parallele Skalierungseffizienz damit bei **ca. 92–96 %** (~155–170 TFLOP/s/GPU). Dies wird ab Tag 3 (`09.12.2026`) durch unseren 2-Knoten-NCCL-Test (`check_nccl_juwels.sbatch`) und eine kurze 16 $\rightarrow$ 64 $\rightarrow$ 128-Knoten-Messreihe direkt auf JUWELS dokumentiert.
+### Skalierungsverhalten und Effizienz von 1 bis 512 Knoten (`4` $\rightarrow$ `2.048 GPUs`)
+Da `TP=1, PP=1` gilt und `CP=4` das Knoten-NVLink niemals verlässt, bleibt das Kommunikationsvolumen des ring-/baum-basierten NCCL-ReduceScatter/AllGather **unabhängig von der Knotenzahl konstant bei $\approx 12{,}1\text{ GB}$ pro Schritt**:
+- Auf **128 Knoten (512 GPUs, `grad_accum=2`)** beträgt die Schrittzeit in Stage 1 ~2,3 s (**~5,3 GB/s** effektiv benötigte Bandbreite vs. 100 GB/s HDR200) $\rightarrow$ **~92–96 % Skalierungseffizienz**.
+- Auf **512 Knoten (2.048 GPUs, `grad_accum=1`, `GBS=2.048`)** beträgt die Schrittzeit in Stage 1 ~1,25–1,40 s (**~9 GB/s** effektiv vs. 100 GB/s HDR200, überlappt mit dem Backward-Pass; in Stage 2 bei `64k`/`128k` dauert ein Schritt ~5,6–17,5 s, sodass Kommunikation < 2 % der Schrittzeit ausmacht!) $\rightarrow$ **~86–92 % Skalierungseffizienz in Stage 1 und >93 % in Stage 2 selbst auf 2.048 GPUs**.
+
+| Knoten (GPUs) | Partition | Stage-1 Batch (`GBS`) | Erw. TFLOP/s pro GPU (`8k` / `64k–128k`) | Parallele Skalierungseffizienz |
+| :---: | :---: | :---: | :---: | :---: |
+| **1 (4 GPUs)** | `develbooster` | `8` (Referenz) | ~172 / ~185 TFLOP/s | 100 % (Single-Node-Referenz) |
+| **16 (64 GPUs)** | `booster` | `512` | ~167 / ~182 TFLOP/s | ~97 % |
+| **128 (512 GPUs — Option 1)** | `booster` | `1.024` (`accum=2`) | **~160 / ~178 TFLOP/s** | **~93–96 %** |
+| **256 (1.024 GPUs)** | `booster` / `largebooster` | `1.024` (`accum=1`) | ~155 / ~175 TFLOP/s | ~90–95 % |
+| **512 (2.048 GPUs — Option 2)** | `largebooster` | `2.048` (`accum=1`) | **~149 / ~173 TFLOP/s** | **~87 % (`8k`) / ~94 % (`64k–128k`)** |
 
 ---
 
 ## 5. Speicherbedarf (GPU-VRAM & Host-RAM)
 
-- **GPU-Speicher (pro A100 40 GB HBM2e bei 128 Knoten):**
-  - *Gewichte (BF16):* $6{,}05\text{ GB}$
-  - *Gradienten-Puffer (BF16/Bucketed):* $\approx 6{,}05\text{ GB}$
-  - *Sharded Optimizer States (FP32 Master + Adam $m,v = 36{,}3\text{ GB} / DP$):* **$0{,}07\text{ GB}$** (`DP=512` in Stage 1) bzw. **$0{,}28\text{ GB}$** (`DP=128` in Stage 2)
-  - *Aktivierungen (`MBS=1`, FlashAttention-2):* **~9–11 GB** in Stage 1 (`8k`, selektive Rekomputation) bzw. **~12–15 GB** in Stage 2 (`128k` bei `CP=4` = `32k` Tokens/GPU, `--recompute-granularity full`)
-  - *Gesamt-VRAM pro GPU:* **~22–25 GB / 40 GB** (Stage 1) bzw. **~27–31 GB / 40 GB** (Stage 2, inkl. NCCL-Puffer) – komfortable Sicherheitsreserve auf 40-GB-Karten ohne OOM-Risiko.
-- **Host-Arbeitsspeicher (pro Knoten mit 512 GB DDR4):**
-  - Read-only `mmap`-Zugriff auf die `.bin`/`.idx`-Shards plus asynchroner Checkpoint-Schreibpuffer (`< 2 GB` pro Knoten bei `torch_dist` über 128 Knoten) belegen insgesamt nur **ca. 40–65 GB von 512 GB RAM pro Knoten** (~10 %).
+- **GPU-Speicher (pro A100 40 GB HBM2e — identisch sicher in Option 1 & Option 2):**
+  - *Gewichte (BF16):* $6{,}05\text{ GB}$ | *Gradienten-Puffer:* $\approx 6{,}05\text{ GB}$
+  - *Sharded Optimizer States ($36{,}3\text{ GB} / DP$):* **$0{,}07\text{ GB}$** (`DP=512`) bzw. **$0{,}02\text{ GB}$** (`DP=2048` in Option 2!)
+  - *Aktivierungen (`MBS=1`, FlashAttention-2):* **~9–11 GB** in Stage 1 (`8k`) bzw. **~12–15 GB** in Stage 2 (`128k` bei `CP=4` = `32k` Tokens/GPU, `--recompute-granularity full`)
+  - *Gesamt-VRAM pro GPU:* **~22–25 GB / 40 GB** (Stage 1) bzw. **~27–31 GB / 40 GB** (Stage 2).
+- **Host-RAM (pro Knoten mit 512 GB DDR4):** **~40–65 GB / 512 GB RAM** (~10 %) durch Read-only-`mmap` und verteilten asynchronen Checkpoint-Puffer.
 
 ---
 
-## 6. Datenmanagement & I/O-Strategie
+## 6. Datenmanagement & I/O-Strategie (Option 1 vs. Option 2)
 
-### I/O-Verhalten und I/O-Strategie (Lustre-/GPFS-schonend)
-Unsere Pipeline vermeidet **Metadaten-Lastspitzen (Small-File-Storms) auf den parallelen JSC-Dateisystemen vollständig**:
-1. **Keine Einzeldatei-Zugriffe im Training:** Millionen einzelner FASTA-/Contig-Dateien werden niemals von den GPU-Knoten geöffnet. In den ersten 2 Vorbereitungstagen (`07.–08.12.2026`) konvertiert das Rust-Tool `meta-evo-prep --keep-shards` alle Sequenzen offline in wenige große, größenbalancierte Binär-Shards (**je ~10–50 GB**, `uint8` = exakt **1 Byte pro Basenpaar**) samt kompakten `.idx`-Offset-Tabellen.
-2. **Memory-Mapped Streaming (`MMapIndexedDataset`):** Während des Trainings greifen die 512 Ränge lesend per `mmap` auf diese wenigen großen `.bin`-Dateien zu; Shuffle-Indizes werden einmalig zentral unter `--data-cache-path` abgelegt. Die laufende Leserate über alle 128 Knoten beträgt insgesamt nur **~3,7 MB/s** (`8,39 Mbp` pro ~2,25 s Schritt) und belastet `/p/scratch` praktisch nicht.
-3. **Nicht-blockierendes, rotiertes Checkpointing:** Checkpoints (~40 GiB gesamt inkl. Optimizer-States) werden alle 500 Schritte (~18–20 Min.) im parallelen **`torch_dist`-Format mit `--async-save`** im Hintergrund geschrieben, sodass die GPUs ohne Wartepause weiterrechnen. Am Ende jedes 24h-Slurm-Slots rotiert `manage_checkpoints.py` alte Zwischenstände automatisch (`keep_last=3` + Milestones alle 5.000 Schritte), was Inode-Zahl und Speicherverbrauch strikt begrenzt.
+### I/O-Verhalten und I/O-Strategie
+1. **Keine kleinen Dateien im GPU-Training:** Offline-Konvertierung aller Roh-FASTAs mittels `meta-evo-prep --keep-shards` in wenige große Binär-Shards (**je ~20–50 GB**, `1 Byte/bp`) + `.idx`-Offset-Dateien während der 2 (Option 1) bzw. 4 (Option 2) Vorbereitungstage.
+2. **Skalierbares `mmap`-Streaming:** Im Training erfolgt reiner Read-only-`mmap`-Zugriff mit zentral gecachten Shuffle-Indizes (`--data-cache-path`). Selbst bei **2.048 GPUs (Option 2)** beträgt der globale Datenstrom nur `16,78 Mbp` pro ~1,3 s Schritt (**~13 MB/s gesamt** über das gesamte Lustre-Dateisystem!).
+3. **Asynchrones, rotiertes Checkpointing:** Paralleles `torch_dist`-Format mit `--async-save` (~40 GiB gesamt über alle Ränge, also bei 512 Knoten nur **~80 MB Schreiblast pro Knoten** alle ~15–20 Min.!) sowie automatische Rotation (`keep_last=3` + 5k-Milestones).
 
-### Datentransfer zum und vom JUWELS-System
-- **Transfer zum System (Inbound in Tag 1–2, `07.–08.12.2026`):** Einmaliger Upload komprimierter öffentlicher Metagenom-Assemblies, MAG-Kataloge (GTDB, Marine/Soil/Gut-Metagenome, IMG/VR-Bakteriophagen) sowie der NCBI-RefSeq-Referenzdatenbank über die dedizierten JSC-Datamover-/Login-Knoten (`rsync`/Globus/HTTPS) im Umfang von **ca. 1,5–3,0 TB (`.fna.gz` komprimiert)**. Mit ~200–500 MB/s Transferrate auf den JSC-Datamovern ist der Transfer innerhalb weniger Stunden am ersten Vorbereitungstag abgeschlossen; das anschließende Rust-Streaming erzeugt daraus am zweiten Vorbereitungstag **ca. 1,2–1,5 TB** binäre `.bin`/`.idx`-Trainings-Shards.
-- **Transfer vom System (Outbound Ende Januar 2027):** Lediglich die fertig exportierten BF16-Modellgewichte (`model.safetensors`, **~6,04 GB pro Modellstufe**, gesamt **< 30 GB**) sowie kompakte Evaluations-CSVs und TensorBoard-Logs (**< 5 GB**) werden zurück ans HZI transferiert.
+### Datentransfer, Scraping & Speicherplatzanforderungen im Vergleich
 
-### Wird Web-Scraping benötigt?
-- **Nein.** Es findet keinerlei Web-Scraping statt. Die Compute-Knoten arbeiten vollständig offline; alle Roh- und Referenzdaten stammen aus regulären wissenschaftlichen Bulk-Archiven (NCBI RefSeq / ENA / GTDB) und werden einmalig vorab über die vorgesehenen Transferknoten bezogen.
+- **Wird Scraping benötigt?** **Nein** (in keiner der beiden Optionen). Alle Daten stammen aus regulären Bulk-Archiven (NCBI RefSeq / ENA / GTDB / EMBL-SPIRE-1 bzw. direktem institutionellen Globus/`rsync`-Transfer des kuratierten SPIRE-2-Archivs von EMBL/Harvard über die JSC-Datamover-Knoten).
 
-### Speicherplatzanforderungen nach Dateisystem
-
-| Dateisystem | Beantragtes Kontingent | Verwendungszweck & Lebenszyklus (`07.12.2026 – 31.01.2027`) |
-| :--- | ---: | :--- |
-| **`$HOME`** | **< 5 GB** | Nur Quellcode & Job-Skripte (Apptainer-, Triton- und Torch-Caches sind auf Projekt/Scratch umgeleitet) |
-| **`/p/project`** | **500 GB** | Permanent: NGC-Apptainer-Image (~15 GB), Ausschluss-Index `.kidx` (< 1 GB), archivierte Milestone-Checkpoints (~5 × 40 GiB $\approx$ 200 GB), exportierte BF16-Modelle (~30 GB) & Evaluationsberichte |
-| **`/p/scratch`** *(bzw. `/p/largedata` für Rohdaten)* | **5,0 TB** | Temporär für das 56-Tage-Projektfenster (weit unterhalb der 90-Tage-Purge-Frist): Aktive `.bin`/`.idx`-Shards für 8k/64k/128k (~1,5 TB), rotierende letzte 3 `torch_dist`-Checkpoints (~130 GB), temporäres Staging komprimierter `.fna.gz`-Archive an Tag 1–2 (~2,5–3,0 TB, wird unmittelbar nach Binarisierung gelöscht) |
+| Kennzahl / Dateisystem | **Option 1: Eigenes Set + Public SPIRE v1 (`128 Knoten / 512 GPUs`)** | **Option 2: inkl. Private SPIRE-2 (`512 Knoten / 2.048 GPUs`)** |
+| :--- | :--- | :--- |
+| **Vorlaufszeit Transfer & Sharding** | **2 Tage** (`07.–08.12.2026`) | **4 Tage** (`07.–10.12.2026`) |
+| **Inbound-Transfer (`.fna.gz`)** | **ca. 1,5–3,0 TB** | **ca. 5,0–8,5 TB** (~3× größerer SPIRE-2-Korpus) |
+| **Aktive `.bin`/`.idx`-Shards (`8k/64k/128k`)** | **ca. 1,2–1,5 TB** | **ca. 3,6–4,5 TB** |
+| **Outbound-Transfer (Modell-Releases)** | **< 35 GB** (~6 GB BF16 je Stufe + CSV/TB) | **< 50 GB** (~6 GB BF16 je Stufe + CSV/TB) |
+| **`$HOME`-Bedarf** | **< 5 GB** | **< 5 GB** |
+| **`/p/project`-Bedarf (permanent)** | **500 GB** (Container, `.kidx`, Milestones, Exporte) | **1,0 TB** (Container, `.kidx`, erweiterte Milestones & Exporte) |
+| **`/p/scratch` / `/p/largedata` (Peak)** | **5,0 TB** (inkl. temporärem `.gz`-Staging an Tag 1–2) | **15,0 TB** (~4,5 TB Shards + ~130 GB Ckpts + ~9 TB temp. `.gz`-Staging an Tag 1–4) |

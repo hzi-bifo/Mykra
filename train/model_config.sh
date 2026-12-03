@@ -17,9 +17,10 @@ MODEL_SIZE="${MODEL_SIZE:-3b}"
 STAGE="${STAGE:-pretrain}"
 USE_FSDP="${USE_FSDP:-0}"
 
-# Preserve explicit user LR overrides before setting model/stage defaults
+# Preserve explicit user LR / GBS overrides before setting model/stage defaults
 USER_LR="${LR:-}"
 USER_MIN_LR="${MIN_LR:-}"
+USER_GBS="${GLOBAL_BATCH_SIZE:-}"
 
 # ------------------------------------------------------------------------------
 # 1. Model Architecture (Llama/Evo-style: RMSNorm, SwiGLU, GQA, RoPE, untied)
@@ -123,6 +124,20 @@ esac
 
 TP_SIZE="${TP_SIZE:-1}"
 PP_SIZE="${PP_SIZE:-1}"
+
+# Automatically scale default GLOBAL_BATCH_SIZE upward if WORLD_SIZE / SLURM_NTASKS exceeds 1,024 GPUs
+# (e.g., 512 nodes = 2,048 GPUs -> GBS=2048 for pretrain, GBS=512 for extend64k/extend128k with CP=4)
+EFFECTIVE_WORLD="${WORLD_SIZE:-${SLURM_NTASKS:-0}}"
+if [[ -z "${USER_GBS}" && "${EFFECTIVE_WORLD}" =~ ^[0-9]+$ ]] && (( EFFECTIVE_WORLD > 0 )); then
+  MP_EST=$(( TP_SIZE * PP_SIZE * CP_SIZE ))
+  if (( MP_EST > 0 && EFFECTIVE_WORLD % MP_EST == 0 )); then
+    MIN_REQ_GBS=$(( MICRO_BATCH_SIZE * (EFFECTIVE_WORLD / MP_EST) ))
+    if (( GLOBAL_BATCH_SIZE < MIN_REQ_GBS )); then
+      GLOBAL_BATCH_SIZE="${MIN_REQ_GBS}"
+    fi
+  fi
+fi
+
 SAVE_INTERVAL="${SAVE_INTERVAL:-500}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-500}"
 EVAL_ITERS="${EVAL_ITERS:-20}"
