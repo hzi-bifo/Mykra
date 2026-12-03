@@ -191,6 +191,15 @@ if [[ -n "${DATA_PATH:-}" ]]; then
   DATA_ARGS+=(--data-path "${DATA_PATH_ARR[@]}")
 fi
 
+if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
+  DATA_CACHE_DIR="${DATA_CACHE_DIR:-${CHECKPOINT_DIR}/data_cache}"
+  mkdir -p "${DATA_CACHE_DIR}" 2>/dev/null || true
+  DATA_ARGS+=(--data-cache-path "${DATA_CACHE_DIR}")
+elif [[ -n "${DATA_CACHE_DIR:-}" ]]; then
+  mkdir -p "${DATA_CACHE_DIR}" 2>/dev/null || true
+  DATA_ARGS+=(--data-cache-path "${DATA_CACHE_DIR}")
+fi
+
 # Pure BF16 (A100-native, no FP8) + Distributed Optimizer or PyTorch FSDP2
 PARALLEL_ARGS=(
   --tensor-model-parallel-size "${TP_SIZE}"

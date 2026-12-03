@@ -9,7 +9,10 @@ Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, 
 ```text
 Meta-Evo/
 ├── docs/
-│   └── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
+│   ├── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
+│   └── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
+├── eval/
+│   └── eval_meta_evo.py           # Clade perplexity, biosafety gap, zero-shot CDS AUROC, embed & generate
 ├── rust/
 │   ├── Cargo.toml                 # Zero-dependency Rust CLI (compiles offline on HPC)
 │   └── src/
@@ -20,7 +23,10 @@ Meta-Evo/
 ├── scripts/
 │   ├── setup.sh                   # One-command build/install (Rust, optional NCBI datasets & NGC .sif) + tests
 │   ├── download_euk_viruses.py    # Direct NCBI eukaryotic-host virus .kidx exclusion builder
+│   ├── prep_juwels.sbatch         # JUWELS CPU Slurm script (--check + 8k / 64k / 128k long-contig shards)
+│   ├── build_data_blend.py        # Multi-biome weighted Megatron --data-path manifest builder
 │   ├── manage_checkpoints.py      # Checkpoint verifier, pruner, crash repair, archiver & Slurm log parser
+│   ├── export_checkpoint.py       # Megatron torch_dist -> ~6 GiB HuggingFace LlamaForCausalLM BF16 exporter
 │   └── launch_tensorboard.sh      # TensorBoard launcher + SSH tunnel helper + offline WandB sync
 ├── train/
 │   ├── model_config.sh            # Shared 3.02B Megatron-Core BF16 & RoPE CP=4 config
@@ -32,7 +38,8 @@ Meta-Evo/
 └── tests/
     ├── test_parity.py                     # Rust/Python bit-for-bit parity, edge cases & --check tests
     ├── test_euk_virus_pipeline.py         # End-to-end eukaryotic virus exclusion test
-    └── test_checkpoints_and_monitoring.py # Checkpoint pruning/repair/archive & telemetry tests
+    ├── test_checkpoints_and_monitoring.py # Checkpoint pruning/repair/archive & telemetry tests
+    └── test_eval_and_export.py            # Export, multi-biome blend, 64k prep & bio/biosafety eval tests
 ```
 
 ## Key Features
@@ -293,10 +300,43 @@ Both `train/train_juwels_booster.sbatch` and `train/train_local_single_a100.sh` 
   ```
   *(Set `CKPT_ARCHIVE_DIR=/p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_8k` when submitting `train/train_juwels_booster.sbatch` to archive milestones automatically after each 24h Slurm slot.)*
 
+### Checkpoint Export & Biological / Biosafety Evaluation
+
+*(Step-by-step operational execution roadmap from local A100 smoke tests to 256-node JUWELS training and final evaluation: [docs/ROADMAP.md](docs/ROADMAP.md).)*
+
+- **Export a ~40 GiB Megatron `torch_dist` checkpoint to a ~6 GiB HuggingFace `LlamaForCausalLM` BF16 SafeTensors directory:**
+  ```bash
+  python3 scripts/export_checkpoint.py \
+    --checkpoint /p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_128k \
+    --output-dir /p/project/<YOUR_JSC_PROJECT>/release/Meta-Evo-3B-128k \
+    --model-size 3b --seq-length 131072 --rotary-base 10000000
+  ```
+- **Evaluate clade-stratified perplexity, biosafety perplexity gap, zero-shot coding fitness, embeddings, and generation:**
+  ```bash
+  # Clade perplexity + biosafety verification (excluded eukaryotic viruses vs prokaryotes/phages)
+  python3 eval/eval_meta_evo.py perplexity \
+    --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Meta-Evo-3B-128k \
+    --panel bacteria=eval_panels/bacteria.fna.gz \
+    --panel phages=eval_panels/phages.fna.gz \
+    --panel euk_viruses=ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz \
+    --output-dir eval_results/perplexity
+
+  # Zero-shot synonymous vs premature stop-codon AUROC (Genetic Code 11)
+  python3 eval/eval_meta_evo.py zero-shot-cds \
+    --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Meta-Evo-3B-128k \
+    --cds-fasta eval_panels/prokaryotic_cds.fna \
+    --output-dir eval_results/cds
+
+  # Extract sequence embeddings (.npz) or generate DNA continuations
+  python3 eval/eval_meta_evo.py embed --model-dir .../Meta-Evo-3B-128k --fasta contigs.fna --output emb.npz
+  python3 eval/eval_meta_evo.py generate --model-dir .../Meta-Evo-3B-128k --prompt "ATGAAAGCG" --max-new-tokens 256
+  ```
+
 ## Tests
 
 ```bash
 python3 tests/test_parity.py
 python3 tests/test_euk_virus_pipeline.py
 python3 tests/test_checkpoints_and_monitoring.py
+python3 tests/test_eval_and_export.py
 ```

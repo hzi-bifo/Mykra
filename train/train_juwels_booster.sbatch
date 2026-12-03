@@ -122,6 +122,9 @@ if [[ -z "${BIND_PATHS:-}" ]]; then
   if [[ -n "${WANDB_SAVE_DIR:-}" ]]; then
     CANDIDATE_BINDS+=("${WANDB_SAVE_DIR}")
   fi
+  if [[ -n "${DATA_CACHE_DIR:-}" ]]; then
+    CANDIDATE_BINDS+=("${DATA_CACHE_DIR}")
+  fi
   # Also include parent dirs of all shard prefixes in DATA_PATH
   # shellcheck disable=SC2206
   DP_TOKS=(${DATA_PATH})

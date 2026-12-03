@@ -130,7 +130,7 @@ else
 
   SHARD_OK=0
   TOTAL_DATASET_TOKENS=0
-  for pref in "${PREFIXES[@]}"; do
+  for pref in ${PREFIXES[@]+"${PREFIXES[@]}"}; do
     if [[ ! -f "${pref}.bin" || ! -f "${pref}.idx" ]]; then
       fail "Missing .bin or .idx for shard prefix: ${pref}"
     elif "${INSPECT_CMD[@]}" "${pref}" >/dev/null 2>&1; then
