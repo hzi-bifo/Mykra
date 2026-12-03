@@ -135,6 +135,47 @@ Validate any output shard with:
 ./rust/target/release/meta-evo-prep inspect out/metagenome_shard0000
 ```
 
+## Data Filtering & Quality Control Methodology
+
+### 1. Reference Exclusion Set (What Is Filtered vs. Retained)
+
+- **Excluded sequences (`eukaryotic_viruses.kidx`):** Complete viral reference genomes infecting **eukaryotic hosts** (`--host Eukaryota`), retrieved directly from **NCBI RefSeq** under Taxonomy ID `10239` (*Viruses*) with `--refseq --complete-only` via [scripts/download_euk_viruses.py](scripts/download_euk_viruses.py) (or cross-referenced via GenomeNet Virus-Host DB × NCBI RefSeq `viral.*.1.genomic.fna.gz`). Additional `.kidx` indices (such as human/host decontamination references or benchmark holdout sets) can be combined losslessly with `meta-evo-prep merge-ref`.
+- **Retained microbial sequences:** Bacteriophages (*Bacteria*-infecting viruses), archaeal viruses (*Archaea*-infecting viruses), and cellular prokaryotic/metagenomic contigs are excluded from the filter index and preserved in the training shards.
+
+### 2. Filtering Algorithm (Canonical $k$-mer FracMinHash Containment)
+
+Each candidate window is screened on-the-fly in streaming memory before any bytes are written to `.bin`/`.idx`:
+
+1. **Contig windowing & minimum length (`--chunk-size`, `--exact-chunk-tokens`, `--min-chunk-size`):**
+   FASTA contigs are sliced into windows of $L$ bp (`8,191` bp + 1 `<EOD>` token = `8,192` tokens when `--exact-chunk-tokens` is set; configurable `--stride`, defaulting to non-overlapping windows). Contigs or trailing contig tails shorter than `--min-chunk-size` (`1,024` bp) are discarded (`dropped_short`).
+2. **IUPAC normalization & ambiguous-base filter (`--max-n-frac`):**
+   Standard bases (`A, C, G, T`) are mapped to uppercase ASCII `uint8` tokens (unless `--no-uppercase` is set), while degenerate IUPAC codes (`R, Y, S, W, K, M, ...`) are normalized to `N`. Any window whose fraction of `N` tokens exceeds `--max-n-frac` (`0.05`, i.e., $>5\%$) is discarded (`dropped_n`).
+3. **Strand-invariant FracMinHash sketching (`--k`, `--scaled`):**
+   Over contiguous `A/C/G/T` runs (`N` resets the rolling window), every $k$-mer ($k = 31$ by default, 2-bit packed into `u64`) is canonicalized across forward and reverse-complement strands as $c = \min(\text{fwd}, \text{rev})$ and hashed via deterministic `splitmix64`. A hash $h(c)$ is retained in the FracMinHash sketch $S$ iff:
+   $$h(c) \le \left\lfloor \frac{2^{64} - 1}{\text{scaled}} \right\rfloor$$
+   Using `scaled = 10` for the compact eukaryotic-virus DB samples $1/10$ of all canonical $31$-mers (~816 hashes per `8,192` bp chunk) while keeping the in-memory `SortedKidx` lookup structure (sorted `u64` array + 16-bit prefix offset table) to tens of megabytes.
+4. **Set-containment decision (`--max-ref-containment`):**
+   The unique sketch hashes $S(W)$ of window $W$ are queried against the reference index $S(R)$ to estimate k-mer containment:
+   $$C(W, R) = \frac{|S(W) \cap S(R)|}{|S(W)|}$$
+   If $C(W, R) \ge \tau$ (`--max-ref-containment`), the window (and its paired reverse complement when `--reverse-complement` is active) is discarded (`dropped_ref`). Because $C \approx \text{ANI}^k$ under uniform substitution, $k = 31$ with $\tau = 0.05$ rejects windows down to $\approx 90.8\%$ average nucleotide identity (or chimeric contigs sharing $\ge 5\%$ of their length with an excluded reference), while $\tau = 0.20$ corresponds to $\approx 94.9\%$ full-window identity.
+5. **Document boundary isolation (`<EOD> = 255`):**
+   Surviving windows are terminated with `0xFF` (`255`), matching Megatron-Core `NullTokenizer`'s `eod` ID so `--eod-mask-loss --reset-position-ids --reset-attention-mask` reset RoPE positions and block cross-contig attention during training.
+
+### 3. Summary of Filtering & Preparation Parameters
+
+| Stage | Flag | Default (CLI / Recommended) | Effect |
+| :--- | :--- | :--- | :--- |
+| **Reference DB** | `--host` (`download_euk_viruses.py`) | `Eukaryota` | Restricts NCBI RefSeq viral download (`TaxID 10239`, `--refseq --complete-only`) to eukaryotic-host viruses |
+| **Reference Sketch** | `--k` | `31` | Canonical DNA $k$-mer length ($1 \le k \le 31$; strand-invariant) |
+| **Reference Sketch** | `--scaled` | `10` (virus DB) / `100` (`build-ref`) | FracMinHash subsampling factor $s$ (retains $1/s$ of hash space) |
+| **Windowing** | `--chunk-size` | `8192` | Target window length (in bp, or exact tokens with `--exact-chunk-tokens`) |
+| **Windowing** | `--stride` | `chunk_size` (non-overlapping) | Sliding step size in bp along contigs |
+| **Length QC** | `--min-chunk-size` | `1024` | Discards contigs and trailing fragments shorter than 1,024 bp |
+| **Base QC** | `--max-n-frac` | `0.05` (`5%`) | Discards windows with $>5\%$ ambiguous/`N` bases |
+| **Ref Filtering** | `--max-ref-containment` | `0.20` (CLI) / `0.05` (strict viral QC) | Discards windows with $C(W, R) \ge \tau$ containment in `.kidx` |
+| **Augmentation** | `--reverse-complement` | `off` (optional flag) | Emits reverse-complement chunk immediately after each surviving forward chunk |
+| **Tokenization** | `--vocab` | `ascii` (`uint8`, `EOD=255`) | Byte-level single-nucleotide encoding (`A,C,G,T,N` + `0xFF` `<EOD>`) |
+
 ### 4. Training with NVIDIA Megatron-LM / Megatron-Core
 
 #### A. Local Single-A100 Smoke Test
