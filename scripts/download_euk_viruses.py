@@ -409,9 +409,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--backend",
-        choices=["auto", "ncbi-datasets", "virushostdb-refseq"],
-        default="auto",
-        help="Download backend: 'auto' (default: uses 'ncbi-datasets' if installed, else falls back to 'virushostdb-refseq'), 'ncbi-datasets', or 'virushostdb-refseq'",
+        choices=["virushostdb-refseq", "ncbi-datasets", "auto"],
+        default="virushostdb-refseq",
+        help=(
+            "Download backend: 'virushostdb-refseq' (default: zero-dependency pure Python HTTPS using "
+            "curated Virus-Host DB full Eukaryota host lineages x NCBI RefSeq viral.*.1.genomic.fna.gz) "
+            "or 'ncbi-datasets' (uses NCBI datasets CLI with accession list / species host filter)"
+        ),
     )
     parser.add_argument(
         "--include-genbank",
@@ -510,25 +514,13 @@ def main() -> None:
     source_urls: list[str] = []
     datasets_cmd_used: Optional[list[str]] = None
 
-    # Automatically resolve backend
+    # Resolve backend: default to 'virushostdb-refseq' because NCBI Datasets v2 API (`--host`)
+    # does not roll up domain-level host rank 'Eukaryota' (2759) across eukaryotic species.
     backend = args.backend
     if args.virushostdb_file or args.refseq_viral_files:
         backend = "virushostdb-refseq"
     elif backend == "auto":
-        local_ds = ROOT_DIR / "bin" / "datasets"
-        has_ds = (
-            shutil.which(args.datasets_bin) is not None
-            or Path(args.datasets_bin).is_file()
-            or (args.datasets_bin == "datasets" and local_ds.is_file())
-        )
-        if has_ds or args.accessions_file:
-            backend = "ncbi-datasets"
-        else:
-            print(
-                "[backend] NCBI `datasets` CLI not found; automatically falling back to "
-                "'virushostdb-refseq' (pure Python HTTPS)."
-            )
-            backend = "virushostdb-refseq"
+        backend = "ncbi-datasets" if args.accessions_file else "virushostdb-refseq"
 
     if backend == "virushostdb-refseq":
         # 1. Obtain Virus-Host DB TSV
@@ -577,12 +569,28 @@ def main() -> None:
             for p in downloaded_raw:
                 p.unlink(missing_ok=True)
     else:
-        # Direct NCBI Datasets download filtered server-side to Eukaryota hosts only (no phages downloaded)
+        # NCBI Datasets CLI backend:
+        # Note: NCBI Datasets v18 `--host` only matches species/organism names (e.g. 'human') and
+        # returns 0 genomes for domain-level 'Eukaryota' / taxid 2759. Therefore, when host_domain
+        # is 'Eukaryota' (or '2759') and no --accessions-file was given, resolve the Eukaryota
+        # accession list from Virus-Host DB first and pass `--inputfile` to `datasets`!
         acc_path: Optional[Path] = None
         if args.accessions_file:
             acc_path = Path(args.accessions_file)
             if not acc_path.is_file():
                 raise FileNotFoundError(f"Accessions file not found: {acc_path}")
+        elif args.host_domain.lower() in ("eukaryota", "2759"):
+            vhdb_path = download_url(VIRUSHOSTDB_URL, raw_dir / "virushostdb.tsv", force=args.force_download)
+            source_urls.append(VIRUSHOSTDB_URL)
+            target_acc_meta, vhdb_summary = parse_virushostdb(vhdb_path, host_domain="Eukaryota")
+            if not target_acc_meta:
+                raise RuntimeError(f"No Eukaryota viral accessions found in {vhdb_path}")
+            out_acc_txt.write_text("\n".join(sorted(target_acc_meta.keys())) + "\n", encoding="utf-8")
+            print(
+                f"[virushostdb] Resolved {len(target_acc_meta):,} Eukaryota viral accessions for `datasets download virus genome accession --inputfile`"
+            )
+            acc_path = out_acc_txt
+
         extract_stats, datasets_cmd_used = download_via_ncbi_datasets(
             out_dir=out_dir,
             out_fna_gz=out_fna_gz,

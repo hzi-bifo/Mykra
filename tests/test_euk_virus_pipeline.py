@@ -147,14 +147,14 @@ def main() -> None:
         print("PASS [2]: Metagenome filtering dropped both fwd & revcomp ~96% ANI eukaryotic viruses while keeping bacteria & bacteriophage.")
 
 
-        # 6. Also verify the default direct `ncbi-datasets` backend (TaxID 10239 --host Eukaryota --refseq --complete-only)
+        # 6. Also verify `ncbi-datasets` accession-list backend (resolving Eukaryota via Virus-Host DB / --accessions-file,
+        # avoiding NCBI Datasets v18's broken `--host Eukaryota` 0-genome bug!)
         mock_ds = d / "mock_datasets.py"
         mock_ds.write_text(
             "#!/usr/bin/env python3\n"
             "import sys, zipfile\n"
             "args = sys.argv[1:]\n"
-            "assert args[:6] == ['download', 'virus', 'genome', 'taxon', '10239', '--host'], f'Unexpected args: {args}'\n"
-            "assert args[6] == 'Eukaryota' and '--refseq' in args and '--complete-only' in args\n"
+            "assert args[:5] == ['download', 'virus', 'genome', 'accession', '--inputfile'], f'Unexpected args: {args}'\n"
             "out_zip = args[args.index('--filename') + 1]\n"
             "with zipfile.ZipFile(out_zip, 'w') as zf:\n"
             f"    zf.writestr('ncbi_dataset/data/genomic.fna', '>NC_001802.1 HIV-1\\n{seq_hiv}\\n>NC_007372.1 Flu\\n{seq_flu_seg2}\\n')\n",
@@ -162,11 +162,16 @@ def main() -> None:
         )
         mock_ds.chmod(0o755)
 
+        acc_list = d / "custom_accs.txt"
+        acc_list.write_text("NC_001802\nNC_007372\n", encoding="utf-8")
+
         ds_out = d / "ncbi_ds_ref"
         subprocess.run(
             [
                 sys.executable,
                 str(DL_SCRIPT),
+                "--backend", "ncbi-datasets",
+                "--accessions-file", str(acc_list),
                 "--datasets-bin", str(mock_ds),
                 "--output-dir", str(ds_out),
                 "--k", "31",
@@ -180,7 +185,7 @@ def main() -> None:
         assert ds_manifest["extraction_stats"]["euk_records_extracted"] == 2
         assert (ds_out / "eukaryotic_viruses.kidx").is_file()
         assert set((ds_out / "eukaryotic_viruses_accessions.txt").read_text().splitlines()) == {"NC_001802", "NC_007372"}
-        print("PASS [3]: Default direct `ncbi-datasets` backend (taxon 10239 --host Eukaryota --refseq --complete-only) verified.")
+        print("PASS [3]: `ncbi-datasets` accession-list backend verified.")
 
 
 if __name__ == "__main__":

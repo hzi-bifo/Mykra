@@ -81,7 +81,6 @@ if [[ ! -f "${REF_KIDX}" ]]; then
     echo "" >&2
     echo "ERROR: Could not download eukaryotic viruses (does this compute node lack internet access?)." >&2
     echo "Run this once on a login node with internet access first:" >&2
-    echo "  bash scripts/setup.sh --install-datasets" >&2
     echo "  python3 scripts/download_euk_viruses.py --output-dir ref_db/eukaryotic_viruses --k 31 --scaled 10" >&2
     exit 1
   fi

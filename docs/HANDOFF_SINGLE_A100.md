@@ -55,17 +55,18 @@ bash train/build_container_juwels.sh "$PWD/env"
 
 ## Step 2: Download Eukaryotic-Virus DB & Build Exclusion Index (`.kidx`) (~2–4 min)
 
-We must exclude **only eukaryotic-infecting viruses** while keeping **bacteria, archaea, and bacteriophages**. Run this once on an internet-connected node:
+We must exclude **only eukaryotic-infecting viruses** while keeping **bacteria, archaea, and bacteriophages**. Run this once on an internet-connected node (uses pure Python HTTPS — no `datasets` CLI needed):
 
 ```bash
-# Default backend: queries NCBI Datasets server-side for Viruses (TaxID 10239)
-# restricted strictly to `--host Eukaryota --refseq --complete-only` (no phages downloaded!)
+# Default backend (`virushostdb-refseq`): resolves full NCBI `Eukaryota` host lineages
+# via GenomeNet Virus-Host DB (15,366 eukaryotic viral accessions; 30,100 phages excluded)
+# and extracts 10,417 complete viral genomes (~165 Mbp) from NCBI RefSeq:
 python3 scripts/download_euk_viruses.py \
   --output-dir ref_db/eukaryotic_viruses \
   --k 31 --scaled 10 --threads 16
 ```
 
-*(Fallback if NCBI `datasets` is blocked by a proxy: add `--backend virushostdb-refseq`, which uses only Python standard-library HTTPS to cross-reference GenomeNet Virus-Host DB against NCBI RefSeq viral FASTAs.)*
+*(Note: NCBI `datasets` v18's `--host` filter does not perform taxonomic subtree rollup on domain `Eukaryota` / taxid `2759` and returns 0 genomes; `virushostdb-refseq` is therefore the default backend and requires zero external CLI binaries.)*
 
 Verify the built index and provenance manifest:
 

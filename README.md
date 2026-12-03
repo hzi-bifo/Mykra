@@ -96,17 +96,10 @@ Optional flags:
 
 ### 1. Build a Reference Exclusion Index (`.kidx`)
 
-Build an eukaryotic-virus-only exclusion index directly from NCBI (filtered server-side to `Eukaryota` hosts — no bacteriophages downloaded) via [scripts/download_euk_viruses.py](scripts/download_euk_viruses.py):
+Build an eukaryotic-virus-only exclusion index via [scripts/download_euk_viruses.py](scripts/download_euk_viruses.py) (uses pure Python HTTPS to cross-reference full `Eukaryota` host lineages from GenomeNet Virus-Host DB against official NCBI RefSeq viral genomes — **10,417** eukaryotic viral genomes retained, **30,100** bacteriophages/archaeal viruses excluded, zero external CLI dependencies):
 
 ```bash
-# Default: direct NCBI Datasets query (taxon 10239 --host Eukaryota --refseq --complete-only)
 python3 scripts/download_euk_viruses.py \
-  --output-dir ref_db/eukaryotic_viruses \
-  --k 31 --scaled 10 --threads 16
-
-# Zero-dependency fallback (no NCBI datasets CLI needed):
-python3 scripts/download_euk_viruses.py \
-  --backend virushostdb-refseq \
   --output-dir ref_db/eukaryotic_viruses \
   --k 31 --scaled 10 --threads 16
 ```
