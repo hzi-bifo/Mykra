@@ -10,7 +10,8 @@ Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, 
 Meta-Evo/
 ├── docs/
 │   ├── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
-│   └── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
+│   ├── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
+│   └── JSC_PROPOSAL_TECH.md       # Technical compute-time proposal template for JUWELS Booster (JSC/GCS)
 ├── eval/
 │   └── eval_meta_evo.py           # Clade perplexity, biosafety gap, zero-shot CDS AUROC, embed & generate
 ├── rust/
