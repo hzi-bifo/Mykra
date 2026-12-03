@@ -1,6 +1,6 @@
-# Meta-Evo Projekt-Fahrplan (Operational Roadmap)
+# Mykra-3B Projekt-Fahrplan (Operational Roadmap)
 
-Dieser Fahrplan beschreibt Schritt für Schritt, wie wir **Meta-Evo (3B Single-Nucleotide Metagenomic Foundation Model)** vom ersten lokalen Smoke-Test auf unserem Single-A100-Server bis zum produktiven 256-Node-Training (1.024× NVIDIA A100 40 GB) auf dem **Jülich JUWELS Booster**, der Kontext-Erweiterung auf **64k–128k bp** und der biologischen & Biosafety-Evaluation durchführen.
+Dieser Fahrplan beschreibt Schritt für Schritt, wie wir **Mykra-3B (3B Single-Nucleotide Metagenomic Foundation Model)** vom ersten lokalen Smoke-Test auf unserem Single-A100-Server bis zum produktiven Multi-Node-Training auf dem **Jülich JUWELS Booster**, der Kontext-Erweiterung auf **64k–128k bp** und dem finalen Checkpoint-Export & Inferenz-Scoring durchführen.
 
 ---
 
@@ -11,9 +11,9 @@ flowchart LR
     P1["Phase 1: Lokaler Single-A100 Smoke-Test"] --> P2["Phase 2: JUWELS Login-Setup & Ausschluss-Index (.kidx)"]
     P2 --> P3["Phase 3: Pre-Flight Daten-Check & TB-Preprocessing (8k / 64k / 128k)"]
     P3 --> P4["Phase 4: JUWELS 2-Node NCCL-Check & 16-Node Pilotlauf"]
-    P4 --> P5["Phase 5: Stage-1 Pretraining (8k bp, 128–256 Nodes)"]
+    P4 --> P5["Phase 5: Stage-1 Pretraining (8k bp, 128–512 Nodes)"]
     P5 --> P6["Phase 6: Stage-2 Context Extension (64k -> 128k bp, CP=4)"]
-    P6 --> P7["Phase 7: Checkpoint-Export, Bio- & Biosafety-Evaluation"]
+    P6 --> P7["Phase 7: Checkpoint-Export & Inferenz-Validierung"]
 ```
 
 ---
@@ -58,7 +58,7 @@ flowchart LR
 
 ## Phase 2: JUWELS Booster Umgebung & Referenz-Datenbank (Login-Node)
 
-**Ziel:** Container, Megatron-LM, Rust-Binary und den verifizierten Biosafety-/Holdout-Ausschlussindex auf `/p/project` ablegen (nicht auf `/p/scratch`, da `/p/scratch` einer 90-Tage-Löschfrist unterliegt).
+**Ziel:** Container, Megatron-LM, Rust-Binary und den Referenz-Ausschlussindex (`.kidx`) auf `/p/project` ablegen (nicht auf `/p/scratch`, da `/p/scratch` einer 90-Tage-Löschfrist unterliegt).
 
 1. **Auf einem JUWELS-Booster-Login-Node (hat Internetzugang) Container + Tools bauen:**
    ```bash
@@ -228,35 +228,33 @@ flowchart LR
 
 ---
 
-## Phase 7: Finaler Export, Biologische Benchmarks & Biosafety-Nachweis
+## Phase 7: Finaler Export (`safetensors`), Perplexity-Scoring & Embeddings
 
-**Ziel:** Kompaktes ~6 GiB BF16-Modell für Downstream-Forschung bereitstellen und alle quantitativen Nachweise für Publikation & Fördergeber erzeugen.
+**Ziel:** Kompaktes ~6 GiB BF16-Modell für Downstream-Nutzung bereitstellen und Log-Likelihood-/Perplexity-Metriken sowie Sequenz-Embeddings berechnen.
 
 1. **Finalen Checkpoint nach HuggingFace `LlamaForCausalLM` (`model.safetensors`, BF16) exportieren:**
    ```bash
    apptainer exec "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \
      python3 scripts/export_checkpoint.py \
        --checkpoint "${PROJECT_DIR}/archive/meta_evo_3b_128k" \
-       --output-dir "${PROJECT_DIR}/release/Meta-Evo-3B-128k" \
+       --output-dir "${PROJECT_DIR}/release/Mykra-3B-128k" \
        --model-size 3b --seq-length 131072 --rotary-base 10000000
    ```
-2. **Clade-stratifizierte Perplexity & Biosafety-Gap dokumentieren:**
+2. **Holdout-Perplexity & Bits-per-Base (BPB) berechnen:**
    ```bash
    apptainer exec --nv "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \
      python3 eval/eval_meta_evo.py perplexity \
-       --model-dir "${PROJECT_DIR}/release/Meta-Evo-3B-128k" \
+       --model-dir "${PROJECT_DIR}/release/Mykra-3B-128k" \
        --panel bacteria="${PROJECT_DIR}/eval_panels/heldout_bacteria.fna.gz" \
        --panel archaea="${PROJECT_DIR}/eval_panels/heldout_archaea.fna.gz" \
        --panel bacteriophages="${PROJECT_DIR}/eval_panels/heldout_phages.fna.gz" \
-       --panel euk_viruses="${PROJECT_DIR}/ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz" \
        --output-dir "${PROJECT_DIR}/release/eval_perplexity"
    ```
-   - **Erwartetes Ergebnis für Paper & Biosafety-Abschnitt:** Niedrige Bits-per-Base / Perplexity auf gehaltenen Bakterien, Archaeen und Bakteriophagen; signifikant erhöhte Perplexity (`euk_vs_prok_ppl_ratio > 1.0`, positives `delta_bits_per_base`) auf den ausgeschlossenen eukaryotischen Viren.
-3. **Zero-Shot Gen-Fitness & Embeddings berechnen:**
+3. **Zero-Shot CDS Log-Likelihood-Scoring & Embeddings berechnen:**
    ```bash
    apptainer exec --nv "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \
      python3 eval/eval_meta_evo.py zero-shot-cds \
-       --model-dir "${PROJECT_DIR}/release/Meta-Evo-3B-128k" \
+       --model-dir "${PROJECT_DIR}/release/Mykra-3B-128k" \
        --cds-fasta "${PROJECT_DIR}/eval_panels/prokaryotic_cds_holdout.fna" \
        --output-dir "${PROJECT_DIR}/release/eval_cds"
 

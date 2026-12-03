@@ -4,7 +4,7 @@ This step-by-step handoff checklist is for verifying **Mykra-3B** end-to-end on 
 1. Building the tools and **downloading the NCBI eukaryotic-virus exclusion database** (`eukaryotic_viruses.kidx`),
 2. **Benchmarking binary tokenization (`uint8`) + FracMinHash filtering speed** (with vs. without filter) on real `.fna` / `.fna.gz` files,
 3. Running **NVIDIA Megatron-Core training on 1× NVIDIA A100** (both fast `350m` smoke test and full `3b` memory/throughput verification) + live **TensorBoard**, and
-4. Exporting a **~6 GiB BF16 `LlamaForCausalLM` checkpoint** and running biological + biosafety evaluation.
+4. Exporting a **~6 GiB BF16 `LlamaForCausalLM` checkpoint** and verifying single-GPU inference (`safetensors` load, log-likelihood scoring, embeddings, and generation).
 
 ---
 
@@ -177,19 +177,19 @@ CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
 
 ---
 
-## Step 5: Export Checkpoint (`safetensors`) & Run Bio/Biosafety Eval
+## Step 5: Export Checkpoint (`safetensors`) & Verify Inference
 
-Verify the post-training pipeline (stripping optimizer states into a compact BF16 `LlamaForCausalLM` checkpoint and scoring sequences):
+Verify the post-training pipeline (stripping optimizer states into a compact BF16 `LlamaForCausalLM` checkpoint and running forward-pass inference):
 
 ```bash
-# Inside NGC container (or host Python with PyTorch installed):
+# Inside NGC container (or directly with python3 after `source env/activate_mykra.sh`):
 apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
   python3 scripts/export_checkpoint.py \
     --checkpoint local_smoke_run/run_350m/checkpoints \
     --output-dir local_smoke_run/exported_350m \
     --model-size 350m --seq-length 4096
 
-# Test clade perplexity + biosafety gap & DNA generation on the exported BF16 checkpoint:
+# Smoke-test forward pass & token generation on the exported BF16 checkpoint:
 apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
   python3 eval/eval_meta_evo.py generate \
     --model-dir local_smoke_run/exported_350m \

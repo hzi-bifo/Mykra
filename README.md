@@ -1,6 +1,6 @@
 # Mykra (Mykra-3B)
 
-Data preparation, biosafety reference-filtering, benchmarking, training, and evaluation stack for **Mykra-3B**, a **3B Single-Nucleotide Metagenomic Foundation Model** trained with **NVIDIA Megatron-LM / Megatron-Core** (pure BF16 on A100, Distributed Optimizer / FSDP2, intra-node `CP=4` RoPE context extension to 64k–128k bp).
+Data preparation, reference k-mer filtering, benchmarking, training, and inference stack for **Mykra-3B**, a **3B Single-Nucleotide Metagenomic Foundation Model** trained with **NVIDIA Megatron-LM / Megatron-Core** (pure BF16 on A100, Distributed Optimizer / FSDP2, intra-node `CP=4` RoPE context extension to 64k–128k bp).
 
 > **Starting on our local single-A100 cluster?** Follow **[docs/HANDOFF_SINGLE_A100.md](docs/HANDOFF_SINGLE_A100.md)** for the step-by-step handoff checklist (eukaryotic-virus DB download, tokenization/filtering speed benchmark, single-A100 Megatron run, TensorBoard, and BF16 export).
 
@@ -17,7 +17,7 @@ Mykra/
 │   ├── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
 │   └── JSC_PROPOSAL_TECH.md       # Technical JUWELS Booster proposal (Mykra-3B, Configurations A & B)
 ├── eval/
-│   └── eval_meta_evo.py           # Clade perplexity, biosafety gap, zero-shot CDS AUROC, embed & generate
+│   └── eval_meta_evo.py           # Perplexity, zero-shot CDS log-likelihood, embeddings & generation
 ├── rust/
 │   ├── Cargo.toml                 # Zero-dependency Rust CLI (compiles offline on HPC)
 │   └── src/
@@ -46,7 +46,7 @@ Mykra/
     ├── test_parity.py                     # Rust/Python bit-for-bit parity, edge cases & --check tests
     ├── test_euk_virus_pipeline.py         # End-to-end eukaryotic virus exclusion test
     ├── test_checkpoints_and_monitoring.py # Checkpoint pruning/repair/archive & telemetry tests
-    └── test_eval_and_export.py            # Export, multi-biome blend, 64k prep & bio/biosafety eval tests
+    └── test_eval_and_export.py            # Checkpoint export, data blend, 64k prep & inference tests
 ```
 
 ## Key Features
@@ -319,36 +319,35 @@ Both `train/train_juwels_booster.sbatch` and `train/train_local_single_a100.sh` 
   ```
   *(Set `CKPT_ARCHIVE_DIR=/p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_8k` when submitting `train/train_juwels_booster.sbatch` to archive milestones automatically after each 24h Slurm slot.)*
 
-### Checkpoint Export & Biological / Biosafety Evaluation
+### Checkpoint Export & Inference / Scoring CLI
 
-*(Step-by-step operational execution roadmap from local A100 smoke tests to 256-node JUWELS training and final evaluation: [docs/ROADMAP.md](docs/ROADMAP.md).)*
+*(Step-by-step operational execution roadmap from local A100 smoke tests to JUWELS Booster training and export: [docs/ROADMAP.md](docs/ROADMAP.md).)*
 
 - **Export a ~40 GiB Megatron `torch_dist` checkpoint to a ~6 GiB HuggingFace `LlamaForCausalLM` BF16 SafeTensors directory:**
   ```bash
   python3 scripts/export_checkpoint.py \
     --checkpoint /p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_128k \
-    --output-dir /p/project/<YOUR_JSC_PROJECT>/release/Meta-Evo-3B-128k \
+    --output-dir /p/project/<YOUR_JSC_PROJECT>/release/Mykra-3B-128k \
     --model-size 3b --seq-length 131072 --rotary-base 10000000
   ```
-- **Evaluate clade-stratified perplexity, biosafety perplexity gap, zero-shot coding fitness, embeddings, and generation:**
+- **Run perplexity scoring, zero-shot CDS log-likelihood scoring, embedding extraction, and sequence generation:**
   ```bash
-  # Clade perplexity + biosafety verification (excluded eukaryotic viruses vs prokaryotes/phages)
+  # Per-panel cross-entropy, bits-per-base (BPB), and perplexity scoring
   python3 eval/eval_meta_evo.py perplexity \
-    --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Meta-Evo-3B-128k \
+    --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Mykra-3B-128k \
     --panel bacteria=eval_panels/bacteria.fna.gz \
     --panel phages=eval_panels/phages.fna.gz \
-    --panel euk_viruses=ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz \
     --output-dir eval_results/perplexity
 
-  # Zero-shot synonymous vs premature stop-codon AUROC (Genetic Code 11)
+  # Zero-shot synonymous vs premature stop-codon log-likelihood scoring (Genetic Code 11)
   python3 eval/eval_meta_evo.py zero-shot-cds \
-    --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Meta-Evo-3B-128k \
+    --model-dir /p/project/<YOUR_JSC_PROJECT>/release/Mykra-3B-128k \
     --cds-fasta eval_panels/prokaryotic_cds.fna \
     --output-dir eval_results/cds
 
   # Extract sequence embeddings (.npz) or generate DNA continuations
-  python3 eval/eval_meta_evo.py embed --model-dir .../Meta-Evo-3B-128k --fasta contigs.fna --output emb.npz
-  python3 eval/eval_meta_evo.py generate --model-dir .../Meta-Evo-3B-128k --prompt "ATGAAAGCG" --max-new-tokens 256
+  python3 eval/eval_meta_evo.py embed --model-dir .../Mykra-3B-128k --fasta contigs.fna --output emb.npz
+  python3 eval/eval_meta_evo.py generate --model-dir .../Mykra-3B-128k --prompt "ATGAAAGCG" --max-new-tokens 256
   ```
 
 ## Tests
