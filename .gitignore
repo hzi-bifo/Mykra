@@ -16,6 +16,9 @@ __pycache__/
 *_check_report.json
 *_check_csv/
 ref_db/
+local_smoke_run/
+logs/
+*.sif
 
 # OS / editor files
 .DS_Store

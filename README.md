@@ -16,7 +16,12 @@ Meta-Evo/
 ├── python/
 │   └── meta_evo_prep.py           # Pure Python + NumPy fallback (bit-for-bit identical output)
 ├── scripts/
-│   └── download_euk_viruses.py    # Virus-Host DB + NCBI RefSeq eukaryotic virus .kidx builder
+│   └── download_euk_viruses.py    # Direct NCBI eukaryotic-host virus .kidx exclusion builder
+├── train/
+│   ├── model_config.sh            # Shared 3.02B Megatron-Core BF16 & RoPE CP=4 config
+│   ├── build_container_juwels.sh  # Pull NGC PyTorch -> Apptainer .sif + clone Megatron-LM
+│   ├── train_juwels_booster.sbatch # JUWELS Booster Slurm script (256 nodes x 4 A100 40GB)
+│   └── train_local_single_a100.sh # Local single-A100 end-to-end smoke test
 └── tests/
     ├── test_parity.py             # Rust/Python bit-for-bit parity, edge cases & --check tests
     └── test_euk_virus_pipeline.py # End-to-end eukaryotic virus exclusion test
@@ -121,14 +126,45 @@ Validate any output shard with:
 ./rust/target/release/meta-evo-prep inspect out/metagenome_shard0000
 ```
 
-### 4. Pass to NVIDIA Megatron-LM / Megatron-Core
+### 4. Training with NVIDIA Megatron-LM / Megatron-Core
+
+#### A. Local Single-A100 Smoke Test
+
+Test the exact Megatron-Core config and `.bin`/`.idx` dataloader locally on a single A100 server (automatically generates a 16 Mbp synthetic dataset if `DATA_PATH` is omitted; auto-selects `350m` on A100 40 GB or full `3b` on A100 80 GB):
 
 ```bash
---data-path $(cat out/metagenome_megatron_data_paths.txt) \
---tokenizer-type NullTokenizer \
---vocab-size 256 \
---make-vocab-size-divisible-by 128
+MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
 ```
+
+#### B. JUWELS Booster (256 Nodes × 4 NVIDIA A100 40 GB = 1,024 GPUs)
+
+1. **Build Apptainer container & clone Megatron-LM on the JUWELS login node:**
+   ```bash
+   bash train/build_container_juwels.sh /p/project/<YOUR_JSC_PROJECT>/meta-evo-env
+   ```
+
+2. **Submit Stage 1 pretraining (8k bp, pure BF16, `--requeue` + pre-walltime checkpointing):**
+   ```bash
+   sbatch --account=<YOUR_JSC_PROJECT> \
+     --export=ALL,CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif,\
+     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/Megatron-LM,\
+     DATA_PATH_FILE=/p/scratch/<YOUR_JSC_PROJECT>/out/metagenome_megatron_data_paths.txt,\
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
+     train/train_juwels_booster.sbatch
+   ```
+
+3. **Submit Stage 2 context extension (64k or 128k bp, RoPE scaling + intra-node `CP=4` over NVLink):**
+   ```bash
+   sbatch --account=<YOUR_JSC_PROJECT> \
+     --export=ALL,STAGE=extend64k,\
+     LOAD_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k,\
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_64k,\
+     CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif,\
+     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/Megatron-LM,\
+     DATA_PATH_FILE=/p/scratch/<YOUR_JSC_PROJECT>/out/metagenome_64k_megatron_data_paths.txt \
+     train/train_juwels_booster.sbatch
+   ```
+   *(Use `STAGE=extend128k` for 128k bp, `USE_FSDP=1` to switch from Distributed Optimizer to PyTorch FSDP2, and `--partition=largebooster` if required for 256 nodes on your JSC allocation.)*
 
 ## Tests
 

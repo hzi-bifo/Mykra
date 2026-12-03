@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Shared NVIDIA Megatron-LM / Megatron-Core configuration for Meta-Evo
+# Pure BF16 (A100-native, no FP8), Evo-2 byte-level uint8 vocabulary (vocab=256, padded=512).
+#
+# Key environment overrides:
+#   MODEL_SIZE=3b|1b|350m      (default: 3b -> 3.02B params; use 1b/350m for single A100 40GB smoke tests)
+#   STAGE=pretrain|extend64k|extend128k (default: pretrain -> 8192 bp, CP=1; extend* -> CP=4 RoPE scaling)
+#   USE_FSDP=0|1               (default: 0 -> Megatron Distributed Optimizer; 1 -> PyTorch FSDP2)
+#   DATA_PATH="..."            (prefix or contents of *_megatron_data_paths.txt)
+#   CHECKPOINT_DIR="..."       (directory for periodic + requeue checkpoints)
+#   LOAD_DIR="..."             (optional: Stage 1 checkpoint dir when starting Stage 2 context extension)
+
+MODEL_SIZE="${MODEL_SIZE:-3b}"
+STAGE="${STAGE:-pretrain}"
+USE_FSDP="${USE_FSDP:-0}"
+
+# ------------------------------------------------------------------------------
+# 1. Model Architecture (Llama/Evo-style: RMSNorm, SwiGLU, GQA, RoPE, untied)
+# ------------------------------------------------------------------------------
+case "${MODEL_SIZE}" in
+  3b)
+    # Exact param count: ~3.02B (30 layers * 100.67M + 3.15M embeddings)
+    NUM_LAYERS=30
+    HIDDEN_SIZE=3072
+    FFN_HIDDEN_SIZE=8192
+    NUM_ATTENTION_HEADS=24
+    NUM_QUERY_GROUPS=8       # 3:1 GQA (head_dim=128) for fast 64k-128k context
+    LR="${LR:-3.0e-4}"
+    MIN_LR="${MIN_LR:-3.0e-5}"
+    ;;
+  1b)
+    # ~1.06B params (useful for single A100 40GB/80GB scaling & architecture checks)
+    NUM_LAYERS=20
+    HIDDEN_SIZE=2048
+    FFN_HIDDEN_SIZE=5632
+    NUM_ATTENTION_HEADS=16
+    NUM_QUERY_GROUPS=8
+    LR="${LR:-4.0e-4}"
+    MIN_LR="${MIN_LR:-4.0e-5}"
+    ;;
+  350m)
+    # ~350M params (fast single A100 40GB end-to-end smoke test)
+    NUM_LAYERS=16
+    HIDDEN_SIZE=1280
+    FFN_HIDDEN_SIZE=3584
+    NUM_ATTENTION_HEADS=10
+    NUM_QUERY_GROUPS=5
+    LR="${LR:-5.0e-4}"
+    MIN_LR="${MIN_LR:-5.0e-5}"
+    ;;
+  *)
+    echo "Error: Unknown MODEL_SIZE='${MODEL_SIZE}' (expected 3b, 1b, or 350m)" >&2
+    exit 1
+    ;;
+esac
+
+# ------------------------------------------------------------------------------
+# 2. Stage-Specific Sequence Length, RoPE Base, and Parallelism
+#    - Pretraining: 8k bp, CP=1 (pure data parallelism across nodes)
+#    - Context extension: 64k or 128k bp, intra-node CP=4 over NVLink (no cross-node CP!)
+# ------------------------------------------------------------------------------
+case "${STAGE}" in
+  pretrain)
+    SEQ_LENGTH="${SEQ_LENGTH:-8192}"
+    ROTARY_BASE="${ROTARY_BASE:-10000}"
+    CP_SIZE="${CP_SIZE:-1}"
+    MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-2}"
+    GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-1024}"   # 8.39M bp/step at 8192 bp
+    TRAIN_ITERS="${TRAIN_ITERS:-100000}"
+    LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-2000}"
+    if [[ "${FULL_RECOMPUTE:-0}" == "1" ]]; then
+      RECOMPUTE_ARGS=(--recompute-granularity full --recompute-method uniform --recompute-num-layers 1)
+    else
+      RECOMPUTE_ARGS=(--recompute-activations)         # Selective activation checkpointing (fast on A100)
+    fi
+    ;;
+  extend64k)
+    SEQ_LENGTH="${SEQ_LENGTH:-65536}"
+    ROTARY_BASE="${ROTARY_BASE:-1000000}"            # ABF RoPE scaling for 64k bp
+    CP_SIZE="${CP_SIZE:-4}"                          # Intra-node NVLink across 4x A100
+    MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-1}"
+    GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-256}"    # 16.78M bp/step at 65536 bp
+    TRAIN_ITERS="${TRAIN_ITERS:-10000}"
+    LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-500}"
+    LR="${LR:-5.0e-5}"
+    MIN_LR="${MIN_LR:-5.0e-6}"
+    RECOMPUTE_ARGS=(
+      --recompute-granularity full
+      --recompute-method uniform
+      --recompute-num-layers 1
+    )
+    ;;
+  extend128k)
+    SEQ_LENGTH="${SEQ_LENGTH:-131072}"
+    ROTARY_BASE="${ROTARY_BASE:-10000000}"           # ABF RoPE scaling for 128k bp
+    CP_SIZE="${CP_SIZE:-4}"                          # Intra-node NVLink across 4x A100
+    MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-1}"
+    GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-128}"    # 16.78M bp/step at 131072 bp
+    TRAIN_ITERS="${TRAIN_ITERS:-5000}"
+    LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-250}"
+    LR="${LR:-3.0e-5}"
+    MIN_LR="${MIN_LR:-3.0e-6}"
+    RECOMPUTE_ARGS=(
+      --recompute-granularity full
+      --recompute-method uniform
+      --recompute-num-layers 1
+    )
+    ;;
+  *)
+    echo "Error: Unknown STAGE='${STAGE}' (expected pretrain, extend64k, or extend128k)" >&2
+    exit 1
+    ;;
+esac
+
+TP_SIZE="${TP_SIZE:-1}"
+PP_SIZE="${PP_SIZE:-1}"
+SAVE_INTERVAL="${SAVE_INTERVAL:-500}"
+EVAL_INTERVAL="${EVAL_INTERVAL:-500}"
+EVAL_ITERS="${EVAL_ITERS:-20}"
+LOG_INTERVAL="${LOG_INTERVAL:-10}"
+DATA_WORKERS="${DATA_WORKERS:-4}"
+DATA_SPLIT="${DATA_SPLIT:-990,5,5}"
+
+# ------------------------------------------------------------------------------
+# 3. Assemble Megatron-Core CLI Argument Arrays
+# ------------------------------------------------------------------------------
+MODEL_ARGS=(
+  --num-layers "${NUM_LAYERS}"
+  --hidden-size "${HIDDEN_SIZE}"
+  --ffn-hidden-size "${FFN_HIDDEN_SIZE}"
+  --num-attention-heads "${NUM_ATTENTION_HEADS}"
+  --group-query-attention
+  --num-query-groups "${NUM_QUERY_GROUPS}"
+  --seq-length "${SEQ_LENGTH}"
+  --max-position-embeddings "${SEQ_LENGTH}"
+  --position-embedding-type rope
+  --rotary-base "${ROTARY_BASE}"
+  --rotary-percent 1.0
+  --swiglu
+  --normalization RMSNorm
+  --norm-epsilon 1e-5
+  --disable-bias-linear
+  --untie-embeddings-and-output-weights
+  --attention-dropout 0.0
+  --hidden-dropout 0.0
+  --init-method-std 0.02
+  --attention-backend flash
+)
+
+# Evo-2 byte-level uint8 tokenizer compatibility (matches meta-evo-prep --vocab ascii)
+DATA_ARGS=(
+  --tokenizer-type NullTokenizer
+  --vocab-size 256
+  --make-vocab-size-divisible-by 128
+  --split "${DATA_SPLIT}"
+  --num-workers "${DATA_WORKERS}"
+  --dataloader-type single
+)
+if [[ -n "${DATA_PATH:-}" ]]; then
+  # Allow DATA_PATH to contain multiple weighted shard prefixes (e.g. from *_megatron_data_paths.txt)
+  # shellcheck disable=SC2206
+  DATA_PATH_ARR=(${DATA_PATH})
+  DATA_ARGS+=(--data-path "${DATA_PATH_ARR[@]}")
+fi
+
+# Pure BF16 (A100-native, no FP8) + Distributed Optimizer or PyTorch FSDP2
+PARALLEL_ARGS=(
+  --tensor-model-parallel-size "${TP_SIZE}"
+  --pipeline-model-parallel-size "${PP_SIZE}"
+  --context-parallel-size "${CP_SIZE}"
+  --bf16
+  --overlap-grad-reduce
+  --overlap-param-gather
+  --distributed-timeout-minutes 30
+)
+
+if [[ "${USE_FSDP}" == "1" ]]; then
+  PARALLEL_ARGS+=(
+    --use-torch-fsdp2
+    --ckpt-format torch_dist
+  )
+else
+  PARALLEL_ARGS+=(
+    --use-distributed-optimizer
+    --ckpt-format torch_dist
+  )
+fi
+
+TRAIN_ARGS=(
+  --micro-batch-size "${MICRO_BATCH_SIZE}"
+  --global-batch-size "${GLOBAL_BATCH_SIZE}"
+  --train-iters "${TRAIN_ITERS}"
+  --lr "${LR}"
+  --min-lr "${MIN_LR}"
+  --lr-decay-style cosine
+  --lr-warmup-iters "${LR_WARMUP_ITERS}"
+  --weight-decay 0.1
+  --adam-beta1 0.9
+  --adam-beta2 0.95
+  --adam-eps 1e-8
+  --clip-grad 1.0
+  --seed 42
+  --exit-signal-handler
+  "${RECOMPUTE_ARGS[@]}"
+)
+
+LOG_CKPT_ARGS=(
+  --log-interval "${LOG_INTERVAL}"
+  --eval-interval "${EVAL_INTERVAL}"
+  --eval-iters "${EVAL_ITERS}"
+  --save-interval "${SAVE_INTERVAL}"
+  --log-throughput
+  --timing-log-level 1
+)
+
+if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
+  LOG_CKPT_ARGS+=(--save "${CHECKPOINT_DIR}")
+  # Resume automatically if checkpoints already exist in CHECKPOINT_DIR
+  if [[ -f "${CHECKPOINT_DIR}/latest_checkpointed_iteration.txt" ]]; then
+    LOG_CKPT_ARGS+=(--load "${CHECKPOINT_DIR}")
+  elif [[ -n "${LOAD_DIR:-}" ]]; then
+    # Starting context extension from a Stage 1 checkpoint
+    LOG_CKPT_ARGS+=(--load "${LOAD_DIR}" --no-load-optim --no-load-rng)
+  fi
+fi
+
+if [[ -n "${TENSORBOARD_DIR:-}" ]]; then
+  LOG_CKPT_ARGS+=(--tensorboard-dir "${TENSORBOARD_DIR}")
+fi
+
+export MEGATRON_ALL_ARGS=(
+  "${MODEL_ARGS[@]}"
+  "${DATA_ARGS[@]}"
+  "${PARALLEL_ARGS[@]}"
+  "${TRAIN_ARGS[@]}"
+  "${LOG_CKPT_ARGS[@]}"
+)
