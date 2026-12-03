@@ -7,15 +7,13 @@ removes sequences matching eukaryotic-infecting viruses while preserving bacteri
 and bacteriophage/prokaryotic-virus sequences.
 
 Two standard, reproducible backends:
-  1. `virushostdb-refseq` (default, zero external CLI dependencies):
-     - Downloads GenomeNet Virus-Host DB (`virushostdb.tsv`) to identify all RefSeq viral
-       accessions whose host lineage matches `--host-domain` (default: `Eukaryota`).
-     - Downloads NCBI RefSeq Viral genomic FASTAs (`viral.*.1.genomic.fna.gz`) from NCBI FTP
-       and filters strictly to eukaryotic-host viral accessions.
-  2. `ncbi-datasets` (optional, uses official NCBI `datasets` CLI):
-     - Uses the Virus-Host DB accession list (or a custom `--accessions-file` exported from
-       the NCBI Virus web portal) and downloads genomes via:
-       `datasets download virus genome accession --inputfile ... --include genome`
+  1. `ncbi-datasets` (default, direct NCBI server-side host filter — no phages downloaded):
+     - Queries NCBI Datasets directly for Viruses (TaxID 10239) with eukaryotic hosts only:
+       `datasets download virus genome taxon 10239 --host Eukaryota --refseq --complete-only --include genome`
+     - Also supports `--accessions-file` for custom NCBI Virus portal exports.
+  2. `virushostdb-refseq` (optional zero-dependency fallback):
+     - Cross-references GenomeNet Virus-Host DB (`virushostdb.tsv`) against NCBI RefSeq Viral
+       (`viral.*.1.genomic.fna.gz`) and filters strictly to eukaryotic-host viral accessions.
 
 Automatically builds `<output-dir>/eukaryotic_viruses.kidx` via the Rust CLI (falling back to
 Python if not compiled) and writes a full provenance manifest + SHA-256 checksums for grant
@@ -283,39 +281,70 @@ def filter_refseq_fastas(
 
 
 def download_via_ncbi_datasets(
-    accessions_file: Path,
     out_dir: Path,
     out_fna_gz: Path,
+    out_acc_txt: Path,
+    host_domain: str = "Eukaryota",
+    accessions_file: Optional[Path] = None,
+    refseq_only: bool = True,
+    complete_only: bool = True,
     datasets_bin: str = "datasets",
-) -> dict[str, int]:
-    """Download viral genomes via official NCBI `datasets` CLI and pack into `out_fna_gz`."""
-    if shutil.which(datasets_bin) is None:
+    keep_raw: bool = False,
+) -> tuple[dict[str, int], list[str]]:
+    """
+    Download ONLY eukaryotic-host virus genomes directly from NCBI via `datasets` CLI
+    (no bacteriophages downloaded) and pack into `out_fna_gz`.
+    """
+    if shutil.which(datasets_bin) is None and not Path(datasets_bin).is_file():
         raise RuntimeError(
             f"NCBI `{datasets_bin}` CLI not found in PATH.\n"
             "Install via: conda install -c conda-forge ncbi-datasets-cli\n"
             "Or Linux binary: curl -o datasets https://ftp.ncbi.nlm.nih.gov/pub/datasets/command-line/v2/linux-amd64/datasets && chmod +x datasets\n"
-            "Or run with the default `--backend virushostdb-refseq` (zero external tools required)."
+            "Or pass `--backend virushostdb-refseq` for a zero-dependency fallback."
         )
 
     zip_path = out_dir / "ncbi_euk_viruses.zip"
-    cmd = [
-        datasets_bin,
-        "download",
-        "virus",
-        "genome",
-        "accession",
-        "--inputfile",
-        str(accessions_file),
-        "--include",
-        "genome",
-        "--filename",
-        str(zip_path),
-    ]
+    if accessions_file is not None:
+        cmd = [
+            datasets_bin,
+            "download",
+            "virus",
+            "genome",
+            "accession",
+            "--inputfile",
+            str(accessions_file),
+            "--include",
+            "genome",
+            "--filename",
+            str(zip_path),
+        ]
+    else:
+        # NCBI TaxID 10239 = Viruses; --host Eukaryota filters server-side to eukaryotic-host viruses only
+        cmd = [
+            datasets_bin,
+            "download",
+            "virus",
+            "genome",
+            "taxon",
+            "10239",
+            "--host",
+            host_domain,
+            "--include",
+            "genome",
+            "--filename",
+            str(zip_path),
+        ]
+        if refseq_only:
+            cmd.append("--refseq")
+        if complete_only:
+            cmd.append("--complete-only")
+
     print(f"[ncbi-datasets] Running: {' '.join(cmd)}")
     subprocess.run(cmd, check=True)
 
     records = 0
     total_bp = 0
+    accessions: list[str] = []
     with zipfile.ZipFile(zip_path, "r") as zf:
         fna_members = [m for m in zf.namelist() if m.endswith(".fna")]
         if not fna_members:
@@ -326,14 +355,26 @@ def download_via_ncbi_datasets(
                     for line in src:
                         if line.startswith(b">"):
                             records += 1
+                            hdr = line[1:].strip().decode("utf-8", errors="replace")
+                            if hdr:
+                                accessions.append(hdr.split()[0].split(".")[0])
                         else:
                             total_bp += len(line.strip())
                         out_gz.write(line)
 
-    return {
-        "euk_records_extracted": records,
-        "euk_total_bp": total_bp,
-    }
+    if accessions:
+        out_acc_txt.write_text("\n".join(sorted(set(accessions))) + "\n", encoding="utf-8")
+    if not keep_raw:
+        zip_path.unlink(missing_ok=True)
+
+    return (
+        {
+            "euk_records_extracted": records,
+            "unique_euk_accessions_found_in_fasta": len(set(accessions)),
+            "euk_total_bp": total_bp,
+        },
+        cmd,
+    )
 
 
 def resolve_meta_evo_prep_cmd(engine: str) -> list[str]:
@@ -363,9 +404,19 @@ def main() -> None:
     )
     parser.add_argument(
         "--backend",
-        choices=["virushostdb-refseq", "ncbi-datasets"],
-        default="virushostdb-refseq",
-        help="Download backend: 'virushostdb-refseq' (pure Python, default) or 'ncbi-datasets' (uses NCBI datasets CLI)",
+        choices=["ncbi-datasets", "virushostdb-refseq"],
+        default="ncbi-datasets",
+        help="Download backend: 'ncbi-datasets' (default, pulls ONLY Eukaryota-host viruses directly from NCBI) or 'virushostdb-refseq' (pure Python fallback)",
+    )
+    parser.add_argument(
+        "--include-genbank",
+        action="store_true",
+        help="For ncbi-datasets backend: include GenBank genomes in addition to RefSeq",
+    )
+    parser.add_argument(
+        "--include-partial",
+        action="store_true",
+        help="For ncbi-datasets backend: include partial genomes in addition to complete genomes",
     )
     parser.add_argument(
         "--host-domain",
@@ -452,8 +503,14 @@ def main() -> None:
     vhdb_summary: dict[str, int] = {}
     extract_stats: dict[str, int] = {}
     source_urls: list[str] = []
+    datasets_cmd_used: Optional[list[str]] = None
 
-    if args.backend == "virushostdb-refseq":
+    # Automatically switch to virushostdb-refseq if local Virus-Host DB / RefSeq shards were provided
+    backend = args.backend
+    if args.virushostdb_file or args.refseq_viral_files:
+        backend = "virushostdb-refseq"
+
+    if backend == "virushostdb-refseq":
         # 1. Obtain Virus-Host DB TSV
         if args.virushostdb_file:
             vhdb_path = Path(args.virushostdb_file)
@@ -500,24 +557,24 @@ def main() -> None:
             for p in downloaded_raw:
                 p.unlink(missing_ok=True)
     else:
-        # ncbi-datasets backend
+        # Direct NCBI Datasets download filtered server-side to Eukaryota hosts only (no phages downloaded)
+        acc_path: Optional[Path] = None
         if args.accessions_file:
             acc_path = Path(args.accessions_file)
             if not acc_path.is_file():
                 raise FileNotFoundError(f"Accessions file not found: {acc_path}")
-            shutil.copyfile(acc_path, out_acc_txt)
-        else:
-            vhdb_path = (
-                Path(args.virushostdb_file)
-                if args.virushostdb_file
-                else download_url(VIRUSHOSTDB_URL, raw_dir / "virushostdb.tsv", force=args.force_download)
-            )
-            if not args.virushostdb_file:
-                source_urls.append(VIRUSHOSTDB_URL)
-            target_acc_meta, vhdb_summary = parse_virushostdb(vhdb_path, host_domain=args.host_domain)
-            out_acc_txt.write_text("\n".join(sorted(target_acc_meta.keys())) + "\n", encoding="utf-8")
-
-        extract_stats = download_via_ncbi_datasets(out_acc_txt, out_dir, out_fna_gz, datasets_bin=args.datasets_bin)
+        extract_stats, datasets_cmd_used = download_via_ncbi_datasets(
+            out_dir=out_dir,
+            out_fna_gz=out_fna_gz,
+            out_acc_txt=out_acc_txt,
+            host_domain=args.host_domain,
+            accessions_file=acc_path,
+            refseq_only=not args.include_genbank,
+            complete_only=not args.include_partial,
+            datasets_bin=args.datasets_bin,
+            keep_raw=args.keep_raw,
+        )
+        source_urls.append("https://api.ncbi.nlm.nih.gov/datasets/v2/virus/taxon/10239")
 
     # 4. Build Meta-Evo .kidx exclusion index
     kidx_sha256: Optional[str] = None
@@ -545,9 +602,10 @@ def main() -> None:
     # 5. Write provenance manifest for biosafety & grant documentation
     manifest = {
         "created_utc": datetime.now(timezone.utc).isoformat(),
-        "backend": args.backend,
+        "backend": backend,
         "host_domain": args.host_domain,
         "source_urls": source_urls,
+        "ncbi_datasets_cmd": datasets_cmd_used,
         "virushostdb_summary": vhdb_summary,
         "extraction_stats": extract_stats,
         "index_params": {"k": args.k, "scaled": args.scaled} if not args.skip_build_index else None,

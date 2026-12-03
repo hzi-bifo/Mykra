@@ -49,10 +49,17 @@ cargo build --release --manifest-path rust/Cargo.toml
 
 ### 1. Build a Reference Exclusion Index (`.kidx`)
 
-Build an eukaryotic-host viral exclusion index via GenomeNet Virus-Host DB + NCBI RefSeq Viral FTP (zero extra CLI tools) or NCBI `datasets`:
+Build an eukaryotic-virus-only exclusion index directly from NCBI (filtered server-side to `Eukaryota` hosts — no bacteriophages downloaded) via [scripts/download_euk_viruses.py](scripts/download_euk_viruses.py):
 
 ```bash
+# Default: direct NCBI Datasets query (taxon 10239 --host Eukaryota --refseq --complete-only)
 python3 scripts/download_euk_viruses.py \
+  --output-dir ref_db/eukaryotic_viruses \
+  --k 31 --scaled 10 --threads 16
+
+# Zero-dependency fallback (no NCBI datasets CLI needed):
+python3 scripts/download_euk_viruses.py \
+  --backend virushostdb-refseq \
   --output-dir ref_db/eukaryotic_viruses \
   --k 31 --scaled 10 --threads 16
 ```
