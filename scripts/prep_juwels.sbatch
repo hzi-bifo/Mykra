@@ -93,13 +93,20 @@ if [[ "${REVERSE_COMPLEMENT}" == "1" ]]; then
   EXTRA_PREP_ARGS+=(--reverse-complement)
 fi
 
+SAVE_BLOOM_ARGS=()
 if [[ "${SKIP_SIMILAR:-0}" == "1" ]]; then
   EXTRA_PREP_ARGS+=(
     --skip-similar-sequences
     --similarity-threshold "${SIMILARITY_THRESHOLD:-0.80}"
     --dedup-scaled "${DEDUP_SCALED:-250}"
-    --dedup-bloom-mb "${DEDUP_BLOOM_MB:-24576}"
+    --dedup-bloom-mb "${DEDUP_BLOOM_MB:-32768}"
   )
+  if [[ -n "${LOAD_DEDUP_BLOOM:-}" ]]; then
+    EXTRA_PREP_ARGS+=(--load-dedup-bloom "${LOAD_DEDUP_BLOOM}")
+  fi
+  if [[ -n "${SAVE_DEDUP_BLOOM:-}" ]]; then
+    SAVE_BLOOM_ARGS+=(--save-dedup-bloom "${SAVE_DEDUP_BLOOM}")
+  fi
 fi
 
 if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
@@ -137,6 +144,7 @@ run_8k() {
     --chunk-size 8192 --exact-chunk-tokens --min-chunk-size 1024 \
     --max-n-frac "${MAX_N_FRAC}" \
     ${EXTRA_PREP_ARGS[@]+"${EXTRA_PREP_ARGS[@]}"} \
+    ${SAVE_BLOOM_ARGS[@]+"${SAVE_BLOOM_ARGS[@]}"} \
     --keep-shards \
     --stats-json "${OUT_DIR}/metagenome_8k_stats.json" \
     --threads "${THREADS}"
@@ -150,6 +158,7 @@ run_64k() {
     --chunk-size 65536 --exact-chunk-tokens --min-chunk-size 32768 \
     --max-n-frac "${MAX_N_FRAC}" \
     ${EXTRA_PREP_ARGS[@]+"${EXTRA_PREP_ARGS[@]}"} \
+    ${SAVE_BLOOM_ARGS[@]+"${SAVE_BLOOM_ARGS[@]}"} \
     --keep-shards \
     --stats-json "${OUT_DIR}/metagenome_64k_stats.json" \
     --threads "${THREADS}"
@@ -163,6 +172,7 @@ run_128k() {
     --chunk-size 131072 --exact-chunk-tokens --min-chunk-size 65536 \
     --max-n-frac "${MAX_N_FRAC}" \
     ${EXTRA_PREP_ARGS[@]+"${EXTRA_PREP_ARGS[@]}"} \
+    ${SAVE_BLOOM_ARGS[@]+"${SAVE_BLOOM_ARGS[@]}"} \
     --keep-shards \
     --stats-json "${OUT_DIR}/metagenome_128k_stats.json" \
     --threads "${THREADS}"
