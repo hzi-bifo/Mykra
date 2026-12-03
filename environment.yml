@@ -1,0 +1,22 @@
+name: mykra
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - rust>=1.75
+  - ncbi-datasets-cli
+  - git
+  - make
+  - cxx-compiler
+  - ninja
+  - numpy>=1.26
+  - pybind11
+  - packaging
+  - pyyaml
+  - regex
+  - six
+  - einops
+  - safetensors
+  - tensorboard
+  - wandb

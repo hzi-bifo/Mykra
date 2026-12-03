@@ -17,27 +17,38 @@ This step-by-step handoff checklist is for verifying **Mykra-3B** end-to-end on 
 
 ---
 
-## Step 1: Clone, Build Rust Preprocessor & Run Self-Tests (~1 min)
+## Step 1: One-Command Installation (Conda *or* Apptainer)
+
+Clone the repository first:
 
 ```bash
 git clone https://github.com/hzi-bifo/Mykra.git
 cd Mykra
-
-# Compiles zero-dependency Rust binary (rust/target/release/meta-evo-prep),
-# downloads ./bin/datasets, and runs all 4 automated verification suites:
-bash scripts/setup.sh --install-datasets
 ```
 
-*(If `cargo` / Rust is not installed yet on the cluster login node, install it in user space without root via `curl https://sh.rustup.rs -sSf | sh -s -- -y && source "$HOME/.cargo/env"`, then re-run `bash scripts/setup.sh --install-datasets`.)*
+Choose **Option A (Conda/Mamba — easiest on local servers without Apptainer)** or **Option B (NGC Apptainer `.sif` — identical to JUWELS Booster)**:
 
-Set up **Megatron-LM** (`core_r0.11.0`) + container (if your cluster uses Apptainer/Singularity; skip `--setup-megatron` if you already have a local NGC Docker container or PyTorch + Megatron Conda environment):
+### Option A: One-Command Conda / Mamba Setup (No Root / No Container Needed)
+
+Installs Rust (`cargo`), NCBI `datasets`, PyTorch (CUDA 12.4 BF16), TensorBoard, WandB, clones `Megatron-LM` (`core_r0.11.0`), compiles the Rust binary, runs all self-tests, downloads `eukaryotic_viruses.kidx`, and writes `env/activate_mykra.sh`:
 
 ```bash
-# Option A — Pull official NGC PyTorch Apptainer .sif + clone pinned Megatron-LM:
-bash train/build_container_juwels.sh "$PWD/env"
+# Add --bootstrap-micromamba if neither conda nor mamba is installed on the machine yet!
+bash scripts/setup_conda_local.sh --download-virus-db
 
-# Option B — Bare host / Conda / Docker environment (just clone pinned Megatron-LM):
-git clone --depth 1 --branch core_r0.11.0 https://github.com/NVIDIA/Megatron-LM.git "$PWD/env/Megatron-LM"
+# Activate in your current shell (and in any future session / Slurm job):
+source env/activate_mykra.sh
+```
+*(With Option A, Step 2 is already done automatically and you can omit `CONTAINER_IMAGE=...` in Step 4!)*
+
+### Option B: Apptainer `.sif` Container Setup (Identical to JUWELS Booster)
+
+```bash
+# Build Rust binary (install rustup first if cargo is missing) + install ./bin/datasets:
+bash scripts/setup.sh --install-datasets
+
+# Pull official NGC PyTorch Apptainer .sif + clone pinned Megatron-LM into ./env:
+bash train/build_container_juwels.sh "$PWD/env"
 ```
 
 ---

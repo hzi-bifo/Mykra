@@ -10,6 +10,7 @@ Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, 
 
 ```text
 Mykra/
+├── environment.yml                # Conda-forge spec (Python 3.11, Rust, NCBI datasets, TensorBoard)
 ├── docs/
 │   ├── HANDOFF_SINGLE_A100.md     # Team handoff guide for local single-A100 cluster & speed benchmarks
 │   ├── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
@@ -25,7 +26,8 @@ Mykra/
 ├── python/
 │   └── meta_evo_prep.py           # Pure Python + NumPy fallback (bit-for-bit identical output)
 ├── scripts/
-│   ├── setup.sh                   # One-command build/install (Rust, optional NCBI datasets & NGC .sif) + tests
+│   ├── setup.sh                   # Build Rust + run verification tests (optional --install-datasets / --setup-megatron)
+│   ├── setup_conda_local.sh       # One-command Conda/Mamba installer (Rust + PyTorch cu124 + Megatron-LM + virus DB)
 │   ├── download_euk_viruses.py    # Direct NCBI eukaryotic-host virus .kidx exclusion builder
 │   ├── benchmark_prep_local.sh    # End-to-end local tokenization + euk-virus filtering speed benchmark
 │   ├── prep_juwels.sbatch         # JUWELS CPU Slurm script (--check + 8k / 64k / 128k long-contig shards)
@@ -64,7 +66,19 @@ Mykra/
 
 ## Setup & Build
 
-Run the unified setup script to build the zero-dependency Rust CLI, verify Python/NumPy, and run all tests:
+### A. One-Command Local Conda / Mamba Setup (Single-A100 Server, No Root/Apptainer Needed)
+
+Creates `./env/conda_mykra` (`environment.yml` + PyTorch CUDA 12.4 wheel), clones pinned `Megatron-LM`, builds the Rust CLI, runs all tests, optionally builds `eukaryotic_viruses.kidx`, and writes `env/activate_mykra.sh`:
+
+```bash
+bash scripts/setup_conda_local.sh --download-virus-db
+source env/activate_mykra.sh
+```
+*(Pass `--bootstrap-micromamba` if neither `conda` nor `mamba` is installed on the host.)*
+
+### B. HPC / Apptainer Setup (JUWELS Booster Login Node)
+
+Run the lightweight setup script to build the zero-dependency Rust CLI, verify Python/NumPy, and run all tests:
 
 ```bash
 bash scripts/setup.sh

@@ -161,6 +161,31 @@ if [[ -z "${NULL_VOCAB_SIZE:-}" ]]; then
   fi
 fi
 
+# Auto-detect whether TransformerEngine / Apex / flash_attn are available:
+# - Inside NGC Apptainer containers (`CONTAINER_IMAGE` set), all fused CUDA extensions exist.
+# - In bare-host / Conda environments (`setup_conda_local.sh`), fall back cleanly to Megatron's
+#   native PyTorch layers + PyTorch SDPA if `transformer_engine` / `flash_attn` are not installed.
+KERNEL_BACKEND_ARGS=()
+if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
+  KERNEL_BACKEND_ARGS+=(--attention-backend flash)
+else
+  if python3 -c "import transformer_engine, apex" >/dev/null 2>&1; then
+    KERNEL_BACKEND_ARGS+=(--attention-backend flash)
+  else
+    KERNEL_BACKEND_ARGS+=(
+      --transformer-impl local
+      --no-rope-fusion
+      --no-masked-softmax-fusion
+      --no-gradient-accumulation-fusion
+    )
+    if python3 -c "import flash_attn" >/dev/null 2>&1; then
+      KERNEL_BACKEND_ARGS+=(--attention-backend flash)
+    else
+      KERNEL_BACKEND_ARGS+=(--attention-backend auto)
+    fi
+  fi
+fi
+
 # ------------------------------------------------------------------------------
 # 3. Assemble Megatron-Core CLI Argument Arrays
 # ------------------------------------------------------------------------------
@@ -184,7 +209,7 @@ MODEL_ARGS=(
   --attention-dropout 0.0
   --hidden-dropout 0.0
   --init-method-std 0.02
-  --attention-backend flash
+  "${KERNEL_BACKEND_ARGS[@]}"
 )
 
 # Evo-2 byte-level uint8 tokenizer + contig boundary masking (EOD=255)
