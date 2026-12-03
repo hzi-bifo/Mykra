@@ -409,9 +409,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--backend",
-        choices=["ncbi-datasets", "virushostdb-refseq"],
-        default="ncbi-datasets",
-        help="Download backend: 'ncbi-datasets' (default, pulls ONLY Eukaryota-host viruses directly from NCBI) or 'virushostdb-refseq' (pure Python fallback)",
+        choices=["auto", "ncbi-datasets", "virushostdb-refseq"],
+        default="auto",
+        help="Download backend: 'auto' (default: uses 'ncbi-datasets' if installed, else falls back to 'virushostdb-refseq'), 'ncbi-datasets', or 'virushostdb-refseq'",
     )
     parser.add_argument(
         "--include-genbank",
@@ -510,10 +510,25 @@ def main() -> None:
     source_urls: list[str] = []
     datasets_cmd_used: Optional[list[str]] = None
 
-    # Automatically switch to virushostdb-refseq if local Virus-Host DB / RefSeq shards were provided
+    # Automatically resolve backend
     backend = args.backend
     if args.virushostdb_file or args.refseq_viral_files:
         backend = "virushostdb-refseq"
+    elif backend == "auto":
+        local_ds = ROOT_DIR / "bin" / "datasets"
+        has_ds = (
+            shutil.which(args.datasets_bin) is not None
+            or Path(args.datasets_bin).is_file()
+            or (args.datasets_bin == "datasets" and local_ds.is_file())
+        )
+        if has_ds or args.accessions_file:
+            backend = "ncbi-datasets"
+        else:
+            print(
+                "[backend] NCBI `datasets` CLI not found; automatically falling back to "
+                "'virushostdb-refseq' (pure Python HTTPS)."
+            )
+            backend = "virushostdb-refseq"
 
     if backend == "virushostdb-refseq":
         # 1. Obtain Virus-Host DB TSV

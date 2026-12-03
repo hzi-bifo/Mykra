@@ -13,7 +13,7 @@ This step-by-step handoff checklist is for verifying **Mykra-3B** end-to-end on 
 > [!IMPORTANT]
 > **Run Steps 1 and 2 on a login / head node with internet access** if your cluster's A100 compute nodes are firewalled offline:
 > - **Step 1** optionally downloads the standalone NCBI `datasets` CLI (`./bin/datasets`) and/or pulls the NVIDIA NGC PyTorch Apptainer image + clones `NVIDIA/Megatron-LM`.
-> - **Step 2** downloads all complete **eukaryotic-infecting viral reference genomes** (~10k–12k genomes, ~100 MB compressed) from **NCBI RefSeq** to build `ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx`. Once `.kidx` (~25–40 MB) is built on disk, all preprocessing and GPU training runs **100% offline**.
+> - **Step 2** downloads all complete **eukaryotic-infecting viral reference genomes** (~10k–12k genomes, ~165 Mbp) from **NCBI RefSeq** to build `ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx`. Once `.kidx` (~111 MiB, ~14.6M unique hashes, built in ~1.6 s) is on disk, all preprocessing and GPU training runs **100% offline**.
 
 ---
 

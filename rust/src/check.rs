@@ -392,8 +392,7 @@ fn eval_records_slice(
                         if !kmer_buf.is_empty() {
                             kmer_buf.sort_unstable();
                             kmer_buf.dedup();
-                            let hits = kmer_buf.iter().filter(|&&h| ridx.contains(h)).count();
-                            if hits > 0 && ((hits as f64) / (kmer_buf.len() as f64)) >= max_ref_containment {
+                            if ridx.exceeds_containment(&kmer_buf, max_ref_containment) {
                                 dropped_ref = true;
                             }
                         }
