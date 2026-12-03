@@ -75,6 +75,17 @@ Verify the built index and provenance manifest:
 cat ref_db/eukaryotic_viruses/download_manifest.json
 ```
 
+*(Optional — Build the 36-genome stratified zero-leakage holdout benchmark + merged `exclude_all.kidx` [docs/HOLDOUT_BENCHMARK.md](HOLDOUT_BENCHMARK.md):)*
+
+```bash
+python3 scripts/build_holdout_set.py \
+  --output-dir ref_db/holdout \
+  --euk-virus-kidx ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx \
+  --threads 16
+# Then pass REF_KIDX="$PWD/ref_db/holdout/exclude_all.kidx" to Step 3 and
+# VALID_DATA_PATH="$PWD/ref_db/holdout/shards/val_8k" TEST_DATA_PATH="$PWD/ref_db/holdout/shards/test_8k" to Step 4!
+```
+
 ---
 
 ## Step 3: Benchmark Tokenization, Reference Filtering & Bloom Dereplication (`--check`)

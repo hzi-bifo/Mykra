@@ -13,6 +13,7 @@ Mykra/
 ├── environment.yml                # Conda-forge spec (Python 3.11, Rust, NCBI datasets, TensorBoard)
 ├── docs/
 │   ├── HANDOFF_SINGLE_A100.md     # Team handoff guide for local single-A100 cluster & speed benchmarks
+│   ├── HOLDOUT_BENCHMARK.md       # 36-genome stratified holdout benchmark, exclude_all.kidx & live val loss
 │   ├── FIRST_WEEK_TRY_OUT.md      # Week-1 Mykra-350M ablations (N-gap split, SPIRE taxonomy tokens, Bloom sweep)
 │   ├── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
 │   ├── SEQUENCE_DEREPLICATION.md  # Visual guide to --skip-similar-sequences (SVG pipeline & ANI curves)
@@ -31,6 +32,7 @@ Mykra/
 │   ├── setup.sh                   # Build Rust + run verification tests (optional --install-datasets / --setup-megatron)
 │   ├── setup_conda_local.sh       # One-command Conda/Mamba installer (Rust + PyTorch cu124 + Megatron-LM + virus DB)
 │   ├── download_euk_viruses.py    # Direct NCBI eukaryotic-host virus .kidx exclusion builder
+│   ├── build_holdout_set.py       # 36-genome stratified holdout builder (exclude_all.kidx + val/test shards)
 │   ├── benchmark_prep_local.sh    # End-to-end local tokenization + euk-virus filtering speed benchmark
 │   ├── prep_juwels.sbatch         # JUWELS CPU Slurm script (--check + 8k / 64k / 128k long-contig shards)
 │   ├── build_data_blend.py        # Multi-biome weighted Megatron --data-path manifest builder

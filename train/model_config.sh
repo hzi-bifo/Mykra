@@ -212,6 +212,14 @@ MODEL_ARGS=(
   "${KERNEL_BACKEND_ARGS[@]}"
 )
 
+# Resolve optional explicit holdout validation / test manifest files if given
+if [[ -z "${VALID_DATA_PATH:-}" && -n "${VALID_DATA_PATH_FILE:-}" && -f "${VALID_DATA_PATH_FILE}" ]]; then
+  VALID_DATA_PATH="$(cat "${VALID_DATA_PATH_FILE}")"
+fi
+if [[ -z "${TEST_DATA_PATH:-}" && -n "${TEST_DATA_PATH_FILE:-}" && -f "${TEST_DATA_PATH_FILE}" ]]; then
+  TEST_DATA_PATH="$(cat "${TEST_DATA_PATH_FILE}")"
+fi
+
 # Evo-2 byte-level uint8 tokenizer + contig boundary masking (EOD=255)
 DATA_ARGS=(
   --tokenizer-type NullTokenizer
@@ -220,15 +228,35 @@ DATA_ARGS=(
   --eod-mask-loss
   --reset-position-ids
   --reset-attention-mask
-  --split "${DATA_SPLIT}"
   --num-workers "${DATA_WORKERS}"
   --dataloader-type single
 )
-if [[ -n "${DATA_PATH:-}" ]]; then
-  # Allow DATA_PATH to contain multiple weighted shard prefixes (e.g. from *_megatron_data_paths.txt)
-  # shellcheck disable=SC2206
-  DATA_PATH_ARR=(${DATA_PATH})
-  DATA_ARGS+=(--data-path "${DATA_PATH_ARR[@]}")
+if [[ -n "${VALID_DATA_PATH:-}" || -n "${TEST_DATA_PATH:-}" ]]; then
+  # Explicit zero-leakage holdout mode (from scripts/build_holdout_set.py):
+  # Note: Megatron-Core forbids passing --split alongside --train-data-path / --valid-data-path.
+  if [[ -n "${DATA_PATH:-}" ]]; then
+    # shellcheck disable=SC2206
+    DATA_PATH_ARR=(${DATA_PATH})
+    DATA_ARGS+=(--train-data-path "${DATA_PATH_ARR[@]}")
+  fi
+  if [[ -n "${VALID_DATA_PATH:-}" ]]; then
+    # shellcheck disable=SC2206
+    VALID_DATA_PATH_ARR=(${VALID_DATA_PATH})
+    DATA_ARGS+=(--valid-data-path "${VALID_DATA_PATH_ARR[@]}")
+  fi
+  if [[ -n "${TEST_DATA_PATH:-}" ]]; then
+    # shellcheck disable=SC2206
+    TEST_DATA_PATH_ARR=(${TEST_DATA_PATH})
+    DATA_ARGS+=(--test-data-path "${TEST_DATA_PATH_ARR[@]}")
+  fi
+else
+  DATA_ARGS+=(--split "${DATA_SPLIT}")
+  if [[ -n "${DATA_PATH:-}" ]]; then
+    # Allow DATA_PATH to contain multiple weighted shard prefixes (e.g. from *_megatron_data_paths.txt)
+    # shellcheck disable=SC2206
+    DATA_PATH_ARR=(${DATA_PATH})
+    DATA_ARGS+=(--data-path "${DATA_PATH_ARR[@]}")
+  fi
 fi
 
 if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
@@ -344,15 +372,19 @@ MEGATRON_ALL_ARGS=(
 # Mykra's official uint8 ASCII vocabulary (A=65, C=67, G=71, T=84, N=78, EOD=255)
 # and rejects incompatible 0..5 shards (e.g. from legacy fasta2bin.py with EOD=5).
 verify_mykra_ascii_shards() {
-  if [[ -z "${DATA_PATH:-}" ]]; then
+  if [[ -z "${DATA_PATH:-}" && -z "${VALID_DATA_PATH:-}" && -z "${TEST_DATA_PATH:-}" ]]; then
     return 0
   fi
-  python3 - "${DATA_PATH}" <<'PY'
+  python3 - "${DATA_PATH:-}" "${VALID_DATA_PATH:-}" "${TEST_DATA_PATH:-}" <<'PY'
 import struct, sys
 from pathlib import Path
 
-tokens = sys.argv[1].split()
-prefixes = [tokens[0]] if len(tokens) == 1 else tokens[1::2]
+prefixes = []
+for raw_spec in sys.argv[1:]:
+    tokens = raw_spec.split()
+    if not tokens:
+        continue
+    prefixes.extend([tokens[0]] if len(tokens) == 1 else tokens[1::2])
 for pref in prefixes:
     idx_p = Path(f"{pref}.idx")
     bin_p = Path(f"{pref}.bin")

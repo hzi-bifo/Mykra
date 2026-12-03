@@ -126,16 +126,19 @@ if [[ -z "${BIND_PATHS:-}" ]]; then
   if [[ -n "${DATA_CACHE_DIR:-}" ]]; then
     CANDIDATE_BINDS+=("${DATA_CACHE_DIR}")
   fi
-  # Also include parent dirs of all shard prefixes in DATA_PATH
-  # shellcheck disable=SC2206
-  DP_TOKS=(${DATA_PATH})
-  if (( ${#DP_TOKS[@]} == 1 )); then
-    CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[0]}")")
-  else
-    for ((i = 1; i < ${#DP_TOKS[@]}; i += 2)); do
-      CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[i]}")")
-    done
-  fi
+  # Also include parent dirs of all shard prefixes in DATA_PATH / VALID_DATA_PATH / TEST_DATA_PATH
+  for spec in "${DATA_PATH:-}" "${VALID_DATA_PATH:-}" "${TEST_DATA_PATH:-}"; do
+    [[ -z "${spec}" ]] && continue
+    # shellcheck disable=SC2206
+    DP_TOKS=(${spec})
+    if (( ${#DP_TOKS[@]} == 1 )); then
+      CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[0]}")")
+    else
+      for ((i = 1; i < ${#DP_TOKS[@]}; i += 2)); do
+        CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[i]}")")
+      done
+    fi
+  done
 
   EXISTING_BINDS=()
   SEEN_BINDS=":"

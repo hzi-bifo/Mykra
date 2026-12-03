@@ -223,7 +223,107 @@ def test_export_and_eval_suite() -> None:
     print("PASS [2]: Megatron->Llama BF16 checkpoint exporter and full biological/biosafety eval CLI verified.")
 
 
+def test_holdout_builder_and_explicit_val_test_paths() -> None:
+    rng = random.Random(99)
+    with tempfile.TemporaryDirectory() as tmp_s:
+        tmp = Path(tmp_s)
+        offline = tmp / "offline_fa"
+        offline.mkdir()
+        panel_tsv = tmp / "panel.tsv"
+        panel_tsv.write_text(
+            "accession\tsplit\tstratum\tphylum_or_group\torganism\n"
+            "NC_TESTVAL1.1\tval\tsoil_bgc\tActinomycetota\tTestValOrg\n"
+            "NC_TESTTST1.1\ttest\tarchaea\tMethanobacteriota\tTestTstOrg\n",
+            encoding="utf-8",
+        )
+        val_seq = "".join(rng.choices("ACGT", k=140000))
+        tst_seq = "".join(rng.choices("ACGT", k=140000))
+        virus_seq = "".join(rng.choices("ACGT", k=16384))
+        (offline / "NC_TESTVAL1.1.fna").write_text(f">NC_TESTVAL1.1\n{val_seq}\n", encoding="utf-8")
+        (offline / "NC_TESTTST1.1.fna").write_text(f">NC_TESTTST1.1\n{tst_seq}\n", encoding="utf-8")
+
+        prep_bin = (
+            [str(REPO_DIR / "rust/target/release/mykra-prep")]
+            if (REPO_DIR / "rust/target/release/mykra-prep").is_file()
+            else [sys.executable, str(REPO_DIR / "python/mykra_prep.py")]
+        )
+        v_fa = tmp / "v.fa"
+        v_fa.write_text(f">v1\n{virus_seq}\n", encoding="utf-8")
+        v_kidx = tmp / "euk.kidx"
+        run_cmd([*prep_bin, "build-ref", "--input", str(v_fa), "--output", str(v_kidx), "--k", "31", "--scaled", "10"])
+
+        hold_out = tmp / "holdout"
+        run_cmd([
+            sys.executable,
+            str(REPO_DIR / "scripts/build_holdout_set.py"),
+            "--output-dir", str(hold_out),
+            "--panel-tsv", str(panel_tsv),
+            "--offline-fasta-dir", str(offline),
+            "--euk-virus-kidx", str(v_kidx),
+            "--skip-cds",
+            "--threads", "2",
+        ])
+        excl_kidx = hold_out / "exclude_all.kidx"
+        assert excl_kidx.is_file()
+
+        # Verify training corpus filtering with exclude_all.kidx drops BOTH virus + holdout leak while keeping novel contig!
+        novel_seq = "".join(rng.choices("ACGT", k=16384))
+        raw_train = tmp / "raw_train.fa"
+        raw_train.write_text(
+            f">novel\n{novel_seq}\n>virus_leak\n{virus_seq}\n>holdout_leak\n{tst_seq[:16384]}\n",
+            encoding="utf-8",
+        )
+        tr_pref = tmp / "train_clean"
+        tr_stats = tmp / "train_stats.json"
+        run_cmd([
+            *prep_bin,
+            "prepare",
+            "--input", str(raw_train),
+            "--output-prefix", str(tr_pref),
+            "--chunk-size", "8192",
+            "--exact-chunk-tokens",
+            "--ref-index", str(excl_kidx),
+            "--max-ref-containment", "0.05",
+            "--stats-json", str(tr_stats),
+            "--threads", "1",
+        ])
+        st = json.loads(tr_stats.read_text(encoding="utf-8"))
+        assert st["chunks_written"] == 2 and st["chunks_dropped_ref"] == 4, st
+
+        # Verify model_config.sh omits --split and emits --train-data-path / --valid-data-path / --test-data-path
+        # AND preflight_check.sh validates all 3 splits!
+        args_res = run_cmd(
+            ["bash", "-euo", "pipefail", "-c", f'source "{REPO_DIR}/train/model_config.sh" && printf "%s\\n" "${{MEGATRON_ALL_ARGS[@]}}"'],
+            {
+                "DATA_PATH": str(tr_pref),
+                "VALID_DATA_PATH": str(hold_out / "shards/val_8k"),
+                "TEST_DATA_PATH": str(hold_out / "shards/test_8k"),
+            },
+        )
+        arg_list = args_res.stdout.splitlines()
+        assert "--train-data-path" in arg_list and "--valid-data-path" in arg_list and "--test-data-path" in arg_list
+        assert "--split" not in arg_list and "--data-path" not in arg_list
+
+        pf_res = run_cmd(
+            ["bash", str(REPO_DIR / "train/preflight_check.sh")],
+            {
+                "NODES": "1",
+                "GPUS_PER_NODE": "1",
+                "MODEL_SIZE": "350m",
+                "STAGE": "pretrain",
+                "DATA_PATH": str(tr_pref),
+                "VALID_DATA_PATH": str(hold_out / "shards/val_8k"),
+                "TEST_DATA_PATH": str(hold_out / "shards/test_8k"),
+                "CHECKPOINT_DIR": str(tmp / "ckpt"),
+            },
+        )
+        assert "Verified explicit holdout VALID_DATA_PATH" in pf_res.stdout
+        assert "Verified explicit holdout TEST_DATA_PATH" in pf_res.stdout
+    print("PASS [3]: Stratified holdout builder, exclude_all.kidx decontamination, and VALID/TEST_DATA_PATH verified.")
+
+
 if __name__ == "__main__":
     test_prep_sbatch_data_cache_and_blend()
     test_export_and_eval_suite()
+    test_holdout_builder_and_explicit_val_test_paths()
     print("\nALL EXPORT, BLEND & EVALUATION TESTS PASSED!")

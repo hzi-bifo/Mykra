@@ -149,6 +149,38 @@ else
     fi
     if (( TOTAL_DATASET_TOKENS <= SEQ_LENGTH )); then
       fail "Dataset has only ${TOTAL_DATASET_TOKENS} tokens, which is <= SEQ_LENGTH (${SEQ_LENGTH})!"
+    elif [[ -n "${VALID_DATA_PATH:-}" || -n "${TEST_DATA_PATH:-}" ]]; then
+      for split_label_var in "VALID_DATA_PATH" "TEST_DATA_PATH"; do
+        split_val="${!split_label_var:-}"
+        if [[ -n "${split_val}" ]]; then
+          # shellcheck disable=SC2206
+          S_TOKS=(${split_val})
+          S_PREFS=()
+          if (( ${#S_TOKS[@]} == 1 )); then
+            S_PREFS+=("${S_TOKS[0]}")
+          elif (( ${#S_TOKS[@]} % 2 == 0 )); then
+            for ((i = 1; i < ${#S_TOKS[@]}; i += 2)); do S_PREFS+=("${S_TOKS[i]}"); done
+          else
+            fail "${split_label_var} has unexpected token count (${#S_TOKS[@]})"
+          fi
+          S_TOKENS_SUM=0
+          for sp_pref in ${S_PREFS[@]+"${S_PREFS[@]}"}; do
+            if [[ ! -f "${sp_pref}.bin" || ! -f "${sp_pref}.idx" ]]; then
+              fail "Missing .bin or .idx for ${split_label_var} prefix: ${sp_pref}"
+            elif "${INSPECT_CMD[@]}" "${sp_pref}" >/dev/null 2>&1; then
+              S_BYTES="$(wc -c < "${sp_pref}.bin" | tr -d '[:space:]')"
+              S_TOKENS_SUM=$((S_TOKENS_SUM + S_BYTES))
+            else
+              fail "Integrity check failed for ${split_label_var} prefix: ${sp_pref}"
+            fi
+          done
+          if (( S_TOKENS_SUM <= SEQ_LENGTH )); then
+            fail "${split_label_var} has only ${S_TOKENS_SUM} tokens <= SEQ_LENGTH (${SEQ_LENGTH})"
+          else
+            ok "Verified explicit holdout ${split_label_var} (${#S_PREFS[@]} shard(s), ${S_TOKENS_SUM} tokens)"
+          fi
+        fi
+      done
     else
       IFS=',' read -r -a SPLIT_PARTS <<< "${DATA_SPLIT}"
       SPLIT_SUM=0

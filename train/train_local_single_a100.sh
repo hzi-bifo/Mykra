@@ -143,16 +143,19 @@ echo "==========================================================================
 
 if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
   CANDIDATE_BINDS=("${REPO_DIR}" "${MEGATRON_DIR}" "${WORK_DIR}" "${CHECKPOINT_DIR}" "${TENSORBOARD_DIR}")
-  # Also bind shard parent directories when DATA_PATH points outside WORK_DIR
-  # shellcheck disable=SC2206
-  DP_TOKS=(${DATA_PATH})
-  if (( ${#DP_TOKS[@]} == 1 )); then
-    CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[0]}")")
-  else
-    for ((i = 1; i < ${#DP_TOKS[@]}; i += 2)); do
-      CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[i]}")")
-    done
-  fi
+  # Also bind shard parent directories when DATA_PATH / VALID_DATA_PATH / TEST_DATA_PATH point outside WORK_DIR
+  for spec in "${DATA_PATH:-}" "${VALID_DATA_PATH:-}" "${TEST_DATA_PATH:-}"; do
+    [[ -z "${spec}" ]] && continue
+    # shellcheck disable=SC2206
+    DP_TOKS=(${spec})
+    if (( ${#DP_TOKS[@]} == 1 )); then
+      CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[0]}")")
+    else
+      for ((i = 1; i < ${#DP_TOKS[@]}; i += 2)); do
+        CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[i]}")")
+      done
+    fi
+  done
   EXISTING_BINDS=()
   SEEN_BINDS=":"
   for bp in "${CANDIDATE_BINDS[@]}"; do
