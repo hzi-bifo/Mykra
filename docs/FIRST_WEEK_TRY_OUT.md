@@ -50,11 +50,11 @@ All representation ablations below are evaluated on **Mykra-350M** (`train/model
 ---
 
 ### 3. Streaming Bloom Dereplication Cutoff (`--similarity-threshold`)
-- **Motivation:** Our default `--similarity-threshold 0.80` (`k=31, --dedup-scaled 250`) removes clonal / near-identical duplicates ($\ge 99.3\%$ ANI) while keeping intra-species strain diversity (`95–98.5%` ANI). OpenGenome used a much stricter protein-cluster novelty cutoff when targeting a smaller token budget.
+- **Motivation:** Our default `--similarity-threshold 0.80` (`k=31, --dedup-scaled 250`) removes clonal / near-identical duplicates ($\ge 99.3\%$ ANI across the window) while keeping intra-species strain diversity (`95–98.5%` ANI). By contrast, **OpenGenome2 (Evo 2)** clustered proteins at **90% amino-acid identity** (species / close-congener level, $\sim 90\text{–}95\%$ nucleotide ANI) and dropped any contig with **$>10\%$** already-seen 90%-AA clusters—which prunes both conspecific strains and contigs sharing even a single conserved operon, plasmid backbone, or mobile element ($\ge 10\%$ overlap).
 - **What to try:**
-  - Run `--check` on a 100 Gbp multi-source sample at `--similarity-threshold` $\in \{0.90, 0.80, 0.50, 0.20\}$ ($\approx 99.7\%, 99.3\%, 97.8\%, 95.0\%$ ANI) to record exact retention curves per data source (especially clinical isolate-heavy AllTheBacteria vs. environmental SPIRE).
-  - Compare `Mykra-350M` validation perplexity on **held-out novel taxonomic families** at `0.80` vs. `0.50`.
-  - **Hybrid option:** Use stricter dereplication (`0.50`) on clinical isolate collections (AllTheBacteria, where *S. enterica* / *E. coli* / *S. aureus* have hundreds of thousands of assemblies) and looser (`0.80`) on diverse environmental metagenomes!
+  - Run `--check` on a 100 Gbp multi-source sample across `--similarity-threshold` $\in \{0.80, 0.50, 0.20, 0.10\}$ ($\approx 99.3\%, 97.8\%, 95.0\%, 92.8\%$ full-window ANI, or $\ge 10\text{–}80\%$ shared segments) to record exact retention curves per data source (especially clinical isolate-heavy AllTheBacteria vs. environmental SPIRE).
+  - Compare `Mykra-350M` validation perplexity on **held-out novel taxonomic families** at `0.80` (clonal dedup) vs. `0.20` / `0.10` (OpenGenome2-like species/operon dedup).
+  - **Hybrid option:** Use stricter dereplication (`0.20`–`0.50`) on clinical isolate collections (AllTheBacteria, where *S. enterica* / *E. coli* / *S. aureus* have hundreds of thousands of assemblies) and looser (`0.80`) on diverse environmental metagenomes!
 
 ---
 
