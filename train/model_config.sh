@@ -64,8 +64,8 @@ case "${STAGE}" in
     SEQ_LENGTH="${SEQ_LENGTH:-8192}"
     ROTARY_BASE="${ROTARY_BASE:-10000}"
     CP_SIZE="${CP_SIZE:-1}"
-    MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-2}"
-    GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-1024}"   # 8.39M bp/step at 8192 bp
+    MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-1}"
+    GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-1024}"   # 8.39M bp/step; divides cleanly for 128 & 256 nodes (DP=512/1024)
     TRAIN_ITERS="${TRAIN_ITERS:-100000}"
     LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-2000}"
     if [[ "${FULL_RECOMPUTE:-0}" == "1" ]]; then
@@ -95,7 +95,7 @@ case "${STAGE}" in
     ROTARY_BASE="${ROTARY_BASE:-10000000}"           # ABF RoPE scaling for 128k bp
     CP_SIZE="${CP_SIZE:-4}"                          # Intra-node NVLink across 4x A100
     MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-1}"
-    GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-128}"    # 16.78M bp/step at 131072 bp
+    GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-256}"    # 33.55M bp/step; divides cleanly for 128 & 256 nodes (DP=128/256)
     TRAIN_ITERS="${TRAIN_ITERS:-5000}"
     LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-250}"
     LR="${LR:-3.0e-5}"

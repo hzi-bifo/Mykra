@@ -16,10 +16,13 @@ Meta-Evo/
 ├── python/
 │   └── meta_evo_prep.py           # Pure Python + NumPy fallback (bit-for-bit identical output)
 ├── scripts/
+│   ├── setup.sh                   # One-command build/install (Rust, optional NCBI datasets & NGC .sif) + tests
 │   └── download_euk_viruses.py    # Direct NCBI eukaryotic-host virus .kidx exclusion builder
 ├── train/
 │   ├── model_config.sh            # Shared 3.02B Megatron-Core BF16 & RoPE CP=4 config
 │   ├── build_container_juwels.sh  # Pull NGC PyTorch -> Apptainer .sif + clone Megatron-LM
+│   ├── preflight_check.sh         # Pre-launch config, batch math, .bin/.idx & GPU validator
+│   ├── check_nccl_juwels.sbatch   # 2-node (8-GPU) JUWELS InfiniBand + Apptainer NCCL BF16 test
 │   ├── train_juwels_booster.sbatch # JUWELS Booster Slurm script (256 nodes x 4 A100 40GB)
 │   └── train_local_single_a100.sh # Local single-A100 end-to-end smoke test
 └── tests/
@@ -42,13 +45,19 @@ Meta-Evo/
 - **Pre-Flight Dataset Check (`--check`):**
   - Inspects your target folder's file-size histogram, `.gz` expansion ratio, and contig N50, runs an **end-to-end file/gzip/disk benchmark** (both without and with reference filtering), and outputs an offline **HTML dashboard (5 inline SVG charts)**, **Markdown report (Mermaid charts)**, **JSON**, and **6 raw CSV tables** ready for grant reports.
 
-## Build (Rust CLI)
+## Setup & Build
+
+Run the unified setup script to build the zero-dependency Rust CLI, verify Python/NumPy, and run all tests:
 
 ```bash
-cargo build --release --manifest-path rust/Cargo.toml
+bash scripts/setup.sh
 ```
 
-*(Or skip compilation and replace `./rust/target/release/meta-evo-prep` with `python3 python/meta_evo_prep.py` in all commands below.)*
+Optional flags:
+- `--install-datasets` — downloads the standalone NCBI `datasets` CLI into `./bin/datasets`
+- `--setup-megatron /p/project/<YOUR_JSC_PROJECT>/meta-evo-env` — pulls the NGC PyTorch Apptainer `.sif` and clones pinned `Megatron-LM` (run on JUWELS login node)
+
+*(Or skip Rust compilation and replace `./rust/target/release/meta-evo-prep` with `python3 python/meta_evo_prep.py` in all commands below.)*
 
 ## Quick Start
 
@@ -140,10 +149,25 @@ MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
 
 1. **Build Apptainer container & clone Megatron-LM on the JUWELS login node:**
    ```bash
-   bash train/build_container_juwels.sh /p/project/<YOUR_JSC_PROJECT>/meta-evo-env
+   bash scripts/setup.sh --install-datasets --setup-megatron /p/project/<YOUR_JSC_PROJECT>/meta-evo-env
    ```
 
-2. **Submit Stage 1 pretraining (8k bp, pure BF16, `--requeue` + pre-walltime checkpointing):**
+2. **Run pre-flight checks BEFORE queuing 256 nodes** (validates batch/parallelism divisibility, all `.bin`/`.idx` shards, checkpoint space, and 2-node InfiniBand HDR200 NCCL bandwidth):
+   ```bash
+   NODES=256 GPUS_PER_NODE=4 STAGE=pretrain \
+     CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif \
+     MEGATRON_DIR=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/Megatron-LM \
+     DATA_PATH_FILE=/p/scratch/<YOUR_JSC_PROJECT>/out/metagenome_megatron_data_paths.txt \
+     CHECKPOINT_DIR=/p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
+     bash train/preflight_check.sh
+
+   # Quick 2-node (8-GPU, ~2 min) Apptainer + InfiniBand ib0 NCCL BF16 sanity test:
+   sbatch --account=<YOUR_JSC_PROJECT> \
+     --export=ALL,CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif \
+     train/check_nccl_juwels.sbatch
+   ```
+
+3. **Submit Stage 1 pretraining (8k bp, pure BF16, `--requeue` + pre-walltime checkpointing):**
    ```bash
    sbatch --account=<YOUR_JSC_PROJECT> \
      --export=ALL,CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif,\

@@ -18,6 +18,7 @@ __pycache__/
 ref_db/
 local_smoke_run/
 logs/
+/bin/
 *.sif
 
 # OS / editor files
