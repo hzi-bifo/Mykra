@@ -4,7 +4,7 @@ Data preparation, reference k-mer filtering, benchmarking, training, and inferen
 
 > **Starting on our local single-A100 cluster?** Follow **[docs/HANDOFF_SINGLE_A100.md](docs/HANDOFF_SINGLE_A100.md)** for the step-by-step handoff checklist (eukaryotic-virus DB download, tokenization/filtering speed benchmark, single-A100 Megatron run, TensorBoard, and BF16 export).
 
-Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, `.bgz`) directly into Megatron-Core's memory-mapped **`MMapIndexedDataset`** format (`.bin` + `.idx`) using `uint8` tokens (1 byte/bp), with optional on-the-fly **FracMinHash canonical k-mer set-containment filtering** against a pre-built reference index (`.kidx`).
+Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, `.bgz`) directly into Megatron-Core's memory-mapped **`MMapIndexedDataset`** format (`.bin` + `.idx`) using `uint8` tokens (1 byte/bp), with optional on-the-fly **FracMinHash canonical $k$-mer set-containment filtering** against BOTH a pre-built reference exclusion index (`.kidx`) and a live **lock-free cache-blocked Bloom filter (`--skip-similar-sequences`)** for streaming near-duplicate contig dereplication.
 
 ## Repository Layout
 
@@ -56,8 +56,8 @@ Mykra/
   - **`ascii` (default):** Byte-level single-nucleotide tokens (`A=65, C=67, G=71, T=84, N=78`, `<EOD>=255`), matching Megatron-Core `NullTokenizer` (`eod == 255`) so `--eod-mask-loss --reset-position-ids --reset-attention-mask` cleanly isolate packed contigs. Pass `--no-uppercase` to preserve soft-masking.
   - **`compact`:** 8-token compact `uint8` vocabulary (`PAD=0, BOS=1, EOD=2, A=3, C=4, G=5, T=6, N=7`).
 - **Dual Implementation (Bit-for-Bit Identical Output):**
-  - **Rust CLI ([rust/src/main.rs](rust/src/main.rs)):** Zero external crates (compiles offline on air-gapped HPC nodes). Uses a compact **16-bit prefix-indexed sorted `Vec<u64>`** (`SortedKidx`, exact 8 bytes/hash + 512 KB offset table) shared via `Arc`.
-  - **Python Fallback ([python/meta_evo_prep.py](python/meta_evo_prep.py)):** Runs directly inside the NGC PyTorch / Apptainer container with bounded-memory windowed k-mer extraction and read-only `np.memmap` `.kidx` sharing across workers.
+  - **Rust CLI ([rust/src/main.rs](rust/src/main.rs)):** Zero external crates (compiles offline on air-gapped HPC nodes). Uses `SortedKidx` (L3-cache blocked Bloom pre-filter + scale-normalized 65,536-bucket sorted `Vec<u64>`) for reference exclusion and `AtomicBloomFilter` (`8 × AtomicU64` cache-line blocked Bloom filter with `.bf` snapshot save/load) for lock-free multi-threaded sequence dereplication.
+  - **Python Fallback ([python/meta_evo_prep.py](python/meta_evo_prep.py)):** Runs directly inside the NGC PyTorch / Apptainer container with bounded-memory windowed k-mer extraction, read-only `np.memmap` `.kidx` sharing, and `SharedMemory` `BlockedBloomFilter` across workers.
 - **HPC Scale & Data Safety:**
   - `--input-list` & symlink-safe directory traversal with deterministic **LPT file-size-balanced worker sharding**.
   - `--keep-shards` writes per-worker `.bin`/`.idx` shards directly (1× disk usage, zero merge copy) plus a Megatron `--data-path` manifest.
@@ -125,13 +125,14 @@ You can also build and merge custom reference indices (e.g., holdout genomes + h
 
 ### 2. Run Pre-Flight Check & Grant-Figure Benchmark (`--check`)
 
-Inspect your dataset folder and benchmark real end-to-end throughput **without and with** reference filtering before launching a full TB-scale job:
+Inspect your dataset folder and benchmark real end-to-end throughput **without and with** reference exclusion + live Bloom sequence dereplication before launching a full TB-scale job:
 
 ```bash
 ./rust/target/release/meta-evo-prep prepare \
   --input /path/to/metagenome_folder/ \
   --output-prefix out/metagenome \
   --ref-index exclude_all.kidx \
+  --skip-similar-sequences \
   --keep-shards \
   --threads 32 \
   --check --check-sample-mb 128
@@ -143,7 +144,7 @@ Generates:
 - `out/metagenome_check_report.json` — full machine-readable metrics
 - `out/metagenome_check_csv/` — 6 raw CSV tables (`throughput_summary.csv`, `runtime_projections.csv`, `thread_scaling.csv`, `sample_chunk_fate.csv`, `file_size_distribution.csv`, `dataset_inventory.csv`)
 
-### 3. Chunk, Filter, and Binarize to Megatron `.bin`/`.idx`
+### 3. Chunk, Filter, Dereplicate, and Binarize to Megatron `.bin`/`.idx`
 
 ```bash
 ./rust/target/release/meta-evo-prep prepare \
@@ -153,9 +154,12 @@ Generates:
   --exact-chunk-tokens \
   --min-chunk-size 1024 \
   --max-n-frac 0.05 \
-  --reverse-complement \
   --ref-index exclude_all.kidx \
   --max-ref-containment 0.05 \
+  --skip-similar-sequences \
+  --similarity-threshold 0.80 \
+  --dedup-bloom-mb 2048 \
+  --save-dedup-bloom out/dedup_state.bf \
   --keep-shards \
   --stats-json out/stats.json \
   --threads 32
@@ -212,7 +216,12 @@ $$C(W, R) = \frac{|S(W) \cap S(R)|}{|S(W)|}$$
      - $\tau = 0.05$ (`5%` shared sketch $31$-mers, recommended for strict viral exclusion) catches related sequences down to $\text{ANI} \approx 0.05^{1/31} \approx 90.8\%$ identity across the window, or chimeric contigs where $\ge 5\%$ of the `8,192` bp chunk matches an excluded genome.
      - $\tau = 0.20$ (`20%`, general CLI default) corresponds to $\approx 94.9\%$ full-window nucleotide identity.
 
-5. **Tokenization & Contig Boundary Isolation (`<EOD> = 255`):**
+5. **Online Streaming Near-Duplicate Dereplication (`--skip-similar-sequences`):**
+   - Reuses a sparse prefix slice ($s_{\text{dedup}} = 250$, zero extra sequence pass) of the chunk's already-extracted canonical $31$-mer hashes and queries them against a shared **lock-free 64-byte cache-blocked Bloom filter** (`AtomicBloomFilter`).
+   - If the fraction of seen hashes meets `--similarity-threshold` (`0.80` default $\approx 99.3\%$ ANI at $k = 31$), the redundant clonal/near-identical chunk is skipped (`dropped_similar`); otherwise its hashes are inserted atomically into the Bloom filter so novel chunks pass through while subsequent duplicates are suppressed.
+   - Supports multi-wave priority dereplication across sequential Slurm jobs via `--save-dedup-bloom` and `--load-dedup-bloom` (see visual guide in [docs/SEQUENCE_DEREPLICATION.md](docs/SEQUENCE_DEREPLICATION.md)).
+
+6. **Tokenization & Contig Boundary Isolation (`<EOD> = 255`):**
    - Surviving chunks are written as raw `uint8` bytes (1 byte/bp) terminated by `<EOD> = 255` (`0xFF`), aligned with Megatron-Core's `NullTokenizer` (`--eod-mask-loss --reset-position-ids --reset-attention-mask`) so packed contigs never attend across boundaries.
 
 ### 3. Parameter Reference Table
@@ -227,6 +236,8 @@ $$C(W, R) = \frac{|S(W) \cap S(R)|}{|S(W)|}$$
 | **Length QC** | `--min-chunk-size` | `1,024` bp | Drops short contigs and short trailing contig ends |
 | **Quality QC** | `--max-n-frac` | `0.05` (`5%`) | Drops chunks with $>5\%$ ambiguous / non-`ACGT` bases |
 | **Ref Filter** | `--max-ref-containment` ($\tau$) | `0.05` (strict) / `0.20` (default) | Drops chunks with FracMinHash containment $C(W, R) \ge \tau$ |
+| **Dereplication** | `--skip-similar-sequences` | Optional (`--similarity-threshold 0.80`) | Streaming Bloom contig dereplication ($\approx 99.3\%$ ANI cutoff at $k=31$, `--dedup-scaled 250`) |
+| **Bloom Memory** | `--dedup-bloom-mb` | `2048` (`32768` for 90+ Tbp HPC) | Fixed RAM budget for the shared cache-blocked Bloom filter (`.bf` save/load supported) |
 | **Augmentation** | `--reverse-complement` | Optional | Appends reverse-complement chunk for each surviving chunk |
 | **Tokenization** | `--vocab` | `ascii` (`uint8`, `EOD=255`) | Byte-level single-nucleotide encoding (`A,C,G,T,N` + `0xFF` `<EOD>`) |
 
