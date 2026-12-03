@@ -141,8 +141,8 @@ def main() -> None:
         assert sr["chunks_dropped_ref"] == 2, f"Expected 2 euk viral contigs dropped, got {sr}"
         assert sr["chunks_written"] == 2, f"Expected bacteria + bacteriophage kept (2 chunks), got {sr}"
 
-        # Confirm exact bytes of bacteria + phage are what survived in .bin!
-        expected_bin = bacteria_contig.encode("ascii") + b"\x00" + seq_phage.encode("ascii") + b"\x00"
+        # Confirm exact bytes of bacteria + phage (+ 0xFF EOD matching Megatron NullTokenizer) survived in .bin!
+        expected_bin = bacteria_contig.encode("ascii") + b"\xff" + seq_phage.encode("ascii") + b"\xff"
         assert Path(f"{out_r}.bin").read_bytes() == expected_bin, "Kept .bin bytes did not match bacteria + phage!"
         print("PASS [2]: Metagenome filtering dropped both fwd & revcomp ~96% ANI eukaryotic viruses while keeping bacteria & bacteriophage.")
 

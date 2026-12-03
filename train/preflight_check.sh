@@ -129,17 +129,41 @@ else
   fi
 
   SHARD_OK=0
+  TOTAL_DATASET_TOKENS=0
   for pref in "${PREFIXES[@]}"; do
     if [[ ! -f "${pref}.bin" || ! -f "${pref}.idx" ]]; then
       fail "Missing .bin or .idx for shard prefix: ${pref}"
     elif "${INSPECT_CMD[@]}" "${pref}" >/dev/null 2>&1; then
       SHARD_OK=$((SHARD_OK + 1))
+      BIN_BYTES="$(wc -c < "${pref}.bin" | tr -d '[:space:]')"
+      TOTAL_DATASET_TOKENS=$((TOTAL_DATASET_TOKENS + BIN_BYTES))
     else
       fail "Integrity check failed for shard prefix: ${pref}"
     fi
   done
   if (( ${#PREFIXES[@]} > 0 && SHARD_OK == ${#PREFIXES[@]} )); then
-    ok "All ${SHARD_OK}/${#PREFIXES[@]} Megatron dataset shards passed integrity validation"
+    ok "All ${SHARD_OK}/${#PREFIXES[@]} Megatron dataset shards passed integrity validation (${TOTAL_DATASET_TOKENS} total tokens)"
+    if (( TOTAL_DATASET_TOKENS <= SEQ_LENGTH )); then
+      fail "Dataset has only ${TOTAL_DATASET_TOKENS} tokens, which is <= SEQ_LENGTH (${SEQ_LENGTH})!"
+    else
+      IFS=',' read -r -a SPLIT_PARTS <<< "${DATA_SPLIT}"
+      SPLIT_SUM=0
+      SPLIT_MIN=0
+      for sp in "${SPLIT_PARTS[@]}"; do
+        if [[ "${sp}" =~ ^[0-9]+$ ]] && (( sp > 0 )); then
+          SPLIT_SUM=$((SPLIT_SUM + sp))
+          if (( SPLIT_MIN == 0 || sp < SPLIT_MIN )); then
+            SPLIT_MIN="${sp}"
+          fi
+        fi
+      done
+      if (( SPLIT_SUM > 0 && SPLIT_MIN > 0 )); then
+        MIN_SPLIT_TOKENS=$(( TOTAL_DATASET_TOKENS * SPLIT_MIN / SPLIT_SUM ))
+        if (( MIN_SPLIT_TOKENS <= SEQ_LENGTH )); then
+          fail "Smallest train/val/test split (${DATA_SPLIT}) has ~${MIN_SPLIT_TOKENS} tokens <= SEQ_LENGTH (${SEQ_LENGTH}); widen DATA_SPLIT or add data"
+        fi
+      fi
+    fi
   fi
 fi
 
@@ -152,7 +176,7 @@ if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
   PROBE="${CHECKPOINT_DIR}/.preflight_write_probe_$$"
   if touch "${PROBE}" 2>/dev/null; then
     rm -f "${PROBE}"
-    AVAIL="$(df -h "${CHECKPOINT_DIR}" | awk 'NR==2 {print $4}')"
+    AVAIL="$(df -Ph "${CHECKPOINT_DIR}" | awk 'NR==2 {print $4}')"
     ok "CHECKPOINT_DIR writable: ${CHECKPOINT_DIR} (available disk: ${AVAIL})"
   else
     fail "CHECKPOINT_DIR is not writable: ${CHECKPOINT_DIR}"

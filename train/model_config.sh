@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shared NVIDIA Megatron-LM / Megatron-Core configuration for Meta-Evo
-# Pure BF16 (A100-native, no FP8), Evo-2 byte-level uint8 vocabulary (vocab=256, padded=512).
+# Pure BF16 (A100-native, no FP8), Evo-2 byte-level uint8 vocabulary (EOD=255).
 #
 # Key environment overrides:
 #   MODEL_SIZE=3b|1b|350m      (default: 3b -> 3.02B params; use 1b/350m for single A100 40GB smoke tests)
@@ -14,6 +14,10 @@ MODEL_SIZE="${MODEL_SIZE:-3b}"
 STAGE="${STAGE:-pretrain}"
 USE_FSDP="${USE_FSDP:-0}"
 
+# Preserve explicit user LR overrides before setting model/stage defaults
+USER_LR="${LR:-}"
+USER_MIN_LR="${MIN_LR:-}"
+
 # ------------------------------------------------------------------------------
 # 1. Model Architecture (Llama/Evo-style: RMSNorm, SwiGLU, GQA, RoPE, untied)
 # ------------------------------------------------------------------------------
@@ -25,8 +29,8 @@ case "${MODEL_SIZE}" in
     FFN_HIDDEN_SIZE=8192
     NUM_ATTENTION_HEADS=24
     NUM_QUERY_GROUPS=8       # 3:1 GQA (head_dim=128) for fast 64k-128k context
-    LR="${LR:-3.0e-4}"
-    MIN_LR="${MIN_LR:-3.0e-5}"
+    DEFAULT_LR="3.0e-4"
+    DEFAULT_MIN_LR="3.0e-5"
     ;;
   1b)
     # ~1.06B params (useful for single A100 40GB/80GB scaling & architecture checks)
@@ -35,8 +39,8 @@ case "${MODEL_SIZE}" in
     FFN_HIDDEN_SIZE=5632
     NUM_ATTENTION_HEADS=16
     NUM_QUERY_GROUPS=8
-    LR="${LR:-4.0e-4}"
-    MIN_LR="${MIN_LR:-4.0e-5}"
+    DEFAULT_LR="4.0e-4"
+    DEFAULT_MIN_LR="4.0e-5"
     ;;
   350m)
     # ~350M params (fast single A100 40GB end-to-end smoke test)
@@ -45,8 +49,8 @@ case "${MODEL_SIZE}" in
     FFN_HIDDEN_SIZE=3584
     NUM_ATTENTION_HEADS=10
     NUM_QUERY_GROUPS=5
-    LR="${LR:-5.0e-4}"
-    MIN_LR="${MIN_LR:-5.0e-5}"
+    DEFAULT_LR="5.0e-4"
+    DEFAULT_MIN_LR="5.0e-5"
     ;;
   *)
     echo "Error: Unknown MODEL_SIZE='${MODEL_SIZE}' (expected 3b, 1b, or 350m)" >&2
@@ -55,7 +59,7 @@ case "${MODEL_SIZE}" in
 esac
 
 # ------------------------------------------------------------------------------
-# 2. Stage-Specific Sequence Length, RoPE Base, and Parallelism
+# 2. Stage-Specific Sequence Length, RoPE Base, Learning Rate, and Parallelism
 #    - Pretraining: 8k bp, CP=1 (pure data parallelism across nodes)
 #    - Context extension: 64k or 128k bp, intra-node CP=4 over NVLink (no cross-node CP!)
 # ------------------------------------------------------------------------------
@@ -68,6 +72,8 @@ case "${STAGE}" in
     GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-1024}"   # 8.39M bp/step; divides cleanly for 128 & 256 nodes (DP=512/1024)
     TRAIN_ITERS="${TRAIN_ITERS:-100000}"
     LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-2000}"
+    LR="${USER_LR:-${DEFAULT_LR}}"
+    MIN_LR="${USER_MIN_LR:-${DEFAULT_MIN_LR}}"
     if [[ "${FULL_RECOMPUTE:-0}" == "1" ]]; then
       RECOMPUTE_ARGS=(--recompute-granularity full --recompute-method uniform --recompute-num-layers 1)
     else
@@ -82,8 +88,8 @@ case "${STAGE}" in
     GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-256}"    # 16.78M bp/step at 65536 bp
     TRAIN_ITERS="${TRAIN_ITERS:-10000}"
     LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-500}"
-    LR="${LR:-5.0e-5}"
-    MIN_LR="${MIN_LR:-5.0e-6}"
+    LR="${USER_LR:-5.0e-5}"
+    MIN_LR="${USER_MIN_LR:-5.0e-6}"
     RECOMPUTE_ARGS=(
       --recompute-granularity full
       --recompute-method uniform
@@ -98,8 +104,8 @@ case "${STAGE}" in
     GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-256}"    # 33.55M bp/step; divides cleanly for 128 & 256 nodes (DP=128/256)
     TRAIN_ITERS="${TRAIN_ITERS:-5000}"
     LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-250}"
-    LR="${LR:-3.0e-5}"
-    MIN_LR="${MIN_LR:-3.0e-6}"
+    LR="${USER_LR:-3.0e-5}"
+    MIN_LR="${USER_MIN_LR:-3.0e-6}"
     RECOMPUTE_ARGS=(
       --recompute-granularity full
       --recompute-method uniform
@@ -120,6 +126,18 @@ EVAL_ITERS="${EVAL_ITERS:-20}"
 LOG_INTERVAL="${LOG_INTERVAL:-10}"
 DATA_WORKERS="${DATA_WORKERS:-4}"
 DATA_SPLIT="${DATA_SPLIT:-990,5,5}"
+
+# Determine exact --vocab-size for Megatron's NullTokenizer so `tokenizer.eod == 255` (0xFF):
+# Legacy `megatron.training.tokenizer.tokenizer._NullTokenizer(N)` sets `vocab_size = N + 1` and `eod = N` (needs 255),
+# while newer `NullTokenizer(N)` sets `vocab_size = N` and `eod = N - 1` (needs 256).
+if [[ -z "${NULL_VOCAB_SIZE:-}" ]]; then
+  if [[ -n "${MEGATRON_DIR:-}" && -f "${MEGATRON_DIR}/megatron/training/tokenizer/tokenizer.py" ]] && \
+     grep -q "int(vocab_size) + 1" "${MEGATRON_DIR}/megatron/training/tokenizer/tokenizer.py" 2>/dev/null; then
+    NULL_VOCAB_SIZE=255
+  else
+    NULL_VOCAB_SIZE=256
+  fi
+fi
 
 # ------------------------------------------------------------------------------
 # 3. Assemble Megatron-Core CLI Argument Arrays
@@ -147,11 +165,14 @@ MODEL_ARGS=(
   --attention-backend flash
 )
 
-# Evo-2 byte-level uint8 tokenizer compatibility (matches meta-evo-prep --vocab ascii)
+# Evo-2 byte-level uint8 tokenizer + contig boundary masking (EOD=255)
 DATA_ARGS=(
   --tokenizer-type NullTokenizer
-  --vocab-size 256
+  --vocab-size "${NULL_VOCAB_SIZE}"
   --make-vocab-size-divisible-by 128
+  --eod-mask-loss
+  --reset-position-ids
+  --reset-attention-mask
   --split "${DATA_SPLIT}"
   --num-workers "${DATA_WORKERS}"
   --dataloader-type single
@@ -169,12 +190,11 @@ PARALLEL_ARGS=(
   --pipeline-model-parallel-size "${PP_SIZE}"
   --context-parallel-size "${CP_SIZE}"
   --bf16
-  --overlap-grad-reduce
-  --overlap-param-gather
   --distributed-timeout-minutes 30
 )
 
 if [[ "${USE_FSDP}" == "1" ]]; then
+  # Note: --overlap-grad-reduce / --overlap-param-gather apply to Megatron DDP, not torch-fsdp2
   PARALLEL_ARGS+=(
     --use-torch-fsdp2
     --ckpt-format torch_dist
@@ -182,6 +202,8 @@ if [[ "${USE_FSDP}" == "1" ]]; then
 else
   PARALLEL_ARGS+=(
     --use-distributed-optimizer
+    --overlap-grad-reduce
+    --overlap-param-gather
     --ckpt-format torch_dist
   )
 fi
@@ -228,7 +250,7 @@ if [[ -n "${TENSORBOARD_DIR:-}" ]]; then
   LOG_CKPT_ARGS+=(--tensorboard-dir "${TENSORBOARD_DIR}")
 fi
 
-export MEGATRON_ALL_ARGS=(
+MEGATRON_ALL_ARGS=(
   "${MODEL_ARGS[@]}"
   "${DATA_ARGS[@]}"
   "${PARALLEL_ARGS[@]}"

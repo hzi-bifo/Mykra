@@ -295,11 +295,16 @@ def download_via_ncbi_datasets(
     Download ONLY eukaryotic-host virus genomes directly from NCBI via `datasets` CLI
     (no bacteriophages downloaded) and pack into `out_fna_gz`.
     """
+    # Automatically use ./bin/datasets (installed by scripts/setup.sh --install-datasets) if not in PATH
+    local_ds = ROOT_DIR / "bin" / "datasets"
+    if datasets_bin == "datasets" and shutil.which(datasets_bin) is None and local_ds.is_file():
+        datasets_bin = str(local_ds)
+
     if shutil.which(datasets_bin) is None and not Path(datasets_bin).is_file():
         raise RuntimeError(
             f"NCBI `{datasets_bin}` CLI not found in PATH.\n"
-            "Install via: conda install -c conda-forge ncbi-datasets-cli\n"
-            "Or Linux binary: curl -o datasets https://ftp.ncbi.nlm.nih.gov/pub/datasets/command-line/v2/linux-amd64/datasets && chmod +x datasets\n"
+            "Install via: bash scripts/setup.sh --install-datasets\n"
+            "Or conda: conda install -c conda-forge ncbi-datasets-cli\n"
             "Or pass `--backend virushostdb-refseq` for a zero-dependency fallback."
         )
 

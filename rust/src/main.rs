@@ -160,7 +160,8 @@ pub(crate) fn build_lut(vocab: &str, uppercase: bool) -> io::Result<([u8; 256], 
                 lut[b as usize] = b;
             }
         }
-        Ok((lut, 0u8, b'N'))
+        // EOD = 255 (0xFF) matches Megatron-Core NullTokenizer(vocab_size=256).eod == 255
+        Ok((lut, 255u8, b'N'))
     } else if vocab == "compact" {
         // compact: PAD=0, BOS=1, EOD=2, A=3, C=4, G=5, T=6, N=7
         let mut lut = [7u8; 256];

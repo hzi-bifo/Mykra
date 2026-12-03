@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Meta-Evo Local Single-A100 Smoke Test & Architecture Verification Script
+# Meta-Evo Local Single/Multi-A100 Smoke Test & Architecture Verification Script
 #
 # Runs the exact same Megatron-Core `pretrain_gpt.py` + `model_config.sh` +
-# `.bin`/`.idx` dataloader on a single A100 server (40 GB or 80 GB).
+# `.bin`/`.idx` dataloader on a local A100 server (1, 2, or 4 GPUs; 40 GB or 80 GB).
 #
 # If DATA_PATH is omitted, automatically generates a small synthetic metagenome
 # `.bin`/`.idx` dataset with `meta-evo-prep` so you can test end-to-end immediately.
 #
 # Examples:
-#   # 1. Bare host / Conda / inside running NGC Docker container:
+#   # 1. Single A100 (bare host / Conda / inside running NGC Docker container):
 #   MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
 #
 #   # 2. Via Apptainer .sif image:
 #   CONTAINER_IMAGE=/path/to/ngc_pytorch.sif MEGATRON_DIR=/path/to/Megatron-LM \
 #     bash train/train_local_single_a100.sh
 #
-#   # 3. Test full 3B architecture on an A100 80 GB (on 40 GB, default auto-selects 350m):
-#   MODEL_SIZE=3b SEQ_LENGTH=4096 MEGATRON_DIR=/path/to/Megatron-LM \
+#   # 3. Test 4-GPU intra-node CP=4 context extension locally (if server has 4x A100):
+#   NPROC_PER_NODE=4 STAGE=extend64k MODEL_SIZE=350m MEGATRON_DIR=/path/to/Megatron-LM \
 #     bash train/train_local_single_a100.sh
 # ==============================================================================
 
@@ -26,28 +26,43 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MEGATRON_DIR="${MEGATRON_DIR:?Set MEGATRON_DIR to your NVIDIA Megatron-LM directory}"
 WORK_DIR="${WORK_DIR:-${REPO_DIR}/local_smoke_run}"
+NPROC_PER_NODE="${NPROC_PER_NODE:-1}"
 mkdir -p "${WORK_DIR}"
 
-# Auto-detect A100 VRAM to pick a safe default MODEL_SIZE on 1 GPU
+# Auto-detect A100 VRAM safely (handles missing nvidia-smi or MIG "N/A" output)
 if [[ -z "${MODEL_SIZE:-}" ]]; then
-  GPU_MEM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 || echo 40960)"
-  if [[ "${GPU_MEM_MB}" -ge 70000 ]]; then
+  RAW_MEM="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  if [[ "${RAW_MEM}" =~ ^[0-9]+$ ]]; then
+    GPU_MEM_MB="${RAW_MEM}"
+  else
+    GPU_MEM_MB=40960
+  fi
+  if (( GPU_MEM_MB >= 70000 || NPROC_PER_NODE >= 4 )); then
     MODEL_SIZE="3b"
-    echo "[local-a100] Detected ${GPU_MEM_MB} MiB GPU -> testing full MODEL_SIZE=3b on 1 GPU"
+    echo "[local-a100] Detected ${NPROC_PER_NODE}x ${GPU_MEM_MB} MiB GPU(s) -> testing full MODEL_SIZE=3b"
   else
     MODEL_SIZE="350m"
-    echo "[local-a100] Detected ${GPU_MEM_MB} MiB GPU -> defaulting to MODEL_SIZE=350m for 1x A100 40GB (3B FP32 optimizer needs >40GB on 1 GPU; override with MODEL_SIZE=1b or 3b)"
+    echo "[local-a100] Detected ${NPROC_PER_NODE}x ${GPU_MEM_MB} MiB GPU -> defaulting to MODEL_SIZE=350m for 1x A100 40GB (override with MODEL_SIZE=1b or 3b)"
   fi
 fi
 
-export MODEL_SIZE
+export MODEL_SIZE MEGATRON_DIR
 export STAGE="${STAGE:-pretrain}"
-export SEQ_LENGTH="${SEQ_LENGTH:-4096}"
-export CP_SIZE=1
-export TP_SIZE=1
-export PP_SIZE=1
+if [[ "${STAGE}" == "pretrain" ]]; then
+  export SEQ_LENGTH="${SEQ_LENGTH:-4096}"
+  export CP_SIZE="${CP_SIZE:-1}"
+else
+  export CP_SIZE="${CP_SIZE:-$(( NPROC_PER_NODE >= 4 ? 4 : 1 ))}"
+fi
+export TP_SIZE="${TP_SIZE:-1}"
+export PP_SIZE="${PP_SIZE:-1}"
 export MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-1}"
-export GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-4}"
+DP_LOCAL=$(( NPROC_PER_NODE / (TP_SIZE * PP_SIZE * CP_SIZE) ))
+if (( DP_LOCAL < 1 )); then
+  echo "Error: NPROC_PER_NODE (${NPROC_PER_NODE}) < TP*PP*CP ($((TP_SIZE * PP_SIZE * CP_SIZE)))" >&2
+  exit 1
+fi
+export GLOBAL_BATCH_SIZE="${GLOBAL_BATCH_SIZE:-$((4 * MICRO_BATCH_SIZE * DP_LOCAL))}"
 export TRAIN_ITERS="${TRAIN_ITERS:-20}"
 export LR_WARMUP_ITERS="${LR_WARMUP_ITERS:-4}"
 export SAVE_INTERVAL="${SAVE_INTERVAL:-10}"
@@ -65,14 +80,14 @@ if [[ -z "${DATA_PATH:-}" ]]; then
   SYNTH_PREFIX="${WORK_DIR}/synth_dataset"
   if [[ ! -f "${SYNTH_PREFIX}.bin" ]]; then
     echo "[local-a100] Generating ~16 Mbp synthetic FASTA + Megatron .bin/.idx in ${WORK_DIR}..."
-    python3 -c "
-import random
+    python3 - "${SYNTH_FA}" <<'PY'
+import random, sys
 rng = random.Random(42)
-block = ''.join(rng.choices('ACGT', k=16384))
-with open('${SYNTH_FA}', 'w') as f:
+block = "".join(rng.choices("ACGT", k=16384))
+with open(sys.argv[1], "w", encoding="utf-8") as f:
     for i in range(1000):
-        f.write(f'>contig_{i}\n{block}\n')
-"
+        f.write(f">contig_{i}\n{block}\n")
+PY
     if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
       "${REPO_DIR}/rust/target/release/meta-evo-prep" prepare \
         --input "${SYNTH_FA}" --output-prefix "${SYNTH_PREFIX}" \
@@ -84,10 +99,12 @@ with open('${SYNTH_FA}', 'w') as f:
     fi
   fi
   export DATA_PATH="${SYNTH_PREFIX}"
+  # Use 90/5/5 split on small synthetic smoke data so val/test splits exceed 128k bp too
+  export DATA_SPLIT="${DATA_SPLIT:-900,50,50}"
 fi
 
 # Use full activation checkpointing when testing 3B on a single GPU
-if [[ "${MODEL_SIZE}" == "3b" ]]; then
+if [[ "${MODEL_SIZE}" == "3b" && "${NPROC_PER_NODE}" == "1" ]]; then
   export FULL_RECOMPUTE=1
 fi
 
@@ -96,16 +113,12 @@ fi
 source "${REPO_DIR}/train/model_config.sh"
 
 export CUDA_DEVICE_MAX_CONNECTIONS=1
-export MASTER_ADDR="127.0.0.1"
 export MASTER_PORT="${MASTER_PORT:-29501}"
-export RANK=0
-export LOCAL_RANK=0
-export WORLD_SIZE=1
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 
 echo "=========================================================================="
-echo "Meta-Evo Single-A100 Smoke Test"
-echo "  MODEL_SIZE=${MODEL_SIZE} | SEQ_LENGTH=${SEQ_LENGTH} | MBS=${MICRO_BATCH_SIZE} | GBS=${GLOBAL_BATCH_SIZE} | ITERS=${TRAIN_ITERS}"
+echo "Meta-Evo Local A100 Smoke Test (${NPROC_PER_NODE} GPU(s))"
+echo "  MODEL_SIZE=${MODEL_SIZE} | STAGE=${STAGE} | SEQ_LENGTH=${SEQ_LENGTH} | CP=${CP_SIZE} | LR=${LR}"
+echo "  MBS=${MICRO_BATCH_SIZE} | GBS=${GLOBAL_BATCH_SIZE} | ITERS=${TRAIN_ITERS}"
 echo "  DATA_PATH=${DATA_PATH}"
 echo "  CHECKPOINT_DIR=${CHECKPOINT_DIR}"
 echo "=========================================================================="
@@ -115,8 +128,10 @@ if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
     --bind "${REPO_DIR},${MEGATRON_DIR},${WORK_DIR}" \
     --env PYTHONPATH="${MEGATRON_DIR}:${PYTHONPATH:-}" \
     "${CONTAINER_IMAGE}" \
-    python3 -u "${MEGATRON_DIR}/pretrain_gpt.py" "${MEGATRON_ALL_ARGS[@]}"
+    torchrun --standalone --nproc_per_node="${NPROC_PER_NODE}" --master_port="${MASTER_PORT}" \
+      "${MEGATRON_DIR}/pretrain_gpt.py" "${MEGATRON_ALL_ARGS[@]}"
 else
   PYTHONPATH="${MEGATRON_DIR}:${PYTHONPATH:-}" \
-    python3 -u "${MEGATRON_DIR}/pretrain_gpt.py" "${MEGATRON_ALL_ARGS[@]}"
+    torchrun --standalone --nproc_per_node="${NPROC_PER_NODE}" --master_port="${MASTER_PORT}" \
+      "${MEGATRON_DIR}/pretrain_gpt.py" "${MEGATRON_ALL_ARGS[@]}"
 fi

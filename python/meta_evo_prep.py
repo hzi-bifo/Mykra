@@ -76,7 +76,9 @@ def _build_lut(vocab: str, uppercase: bool) -> tuple[np.ndarray, int, int]:
     """Return (256-byte uint8 lookup table, eod_token, n_token)."""
     lut = np.full(256, ord("N") if vocab == "ascii" else 7, dtype=np.uint8)
     if vocab == "ascii":
-        eod_token = 0
+        # EOD = 255 (0xFF) matches Megatron-Core NullTokenizer(vocab_size=256).eod == 255,
+        # enabling --eod-mask-loss, --reset-position-ids, and --reset-attention-mask across contigs!
+        eod_token = 255
         n_token = ord("N")
         if uppercase:
             for b in b"ACGTN":

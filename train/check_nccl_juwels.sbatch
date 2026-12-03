@@ -45,11 +45,20 @@ export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 export PMIX_SECURITY_MODE=native
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 
+# Build BIND_PATHS dynamically from existing host directories
+EXISTING_BINDS=("$PWD")
+for bp in /p/project /p/scratch /p/largedata /p/data1 /p/fastdata; do
+  if [[ -d "${bp}" ]]; then
+    EXISTING_BINDS+=("${bp}")
+  fi
+done
+IFS=, eval 'BIND_PATHS="${EXISTING_BINDS[*]}"'
+
 echo "Running 2-node (8-GPU) NCCL BF16 AllReduce check | Master=${MASTER_ADDR}:${MASTER_PORT}"
 
 srun --kill-on-bad-exit=1 --cpu-bind=cores \
   apptainer exec --nv \
-    --bind /p/project,/p/scratch \
+    --bind "${BIND_PATHS}" \
     "${CONTAINER_IMAGE}" \
     bash -c '
       export RANK=${SLURM_PROCID}
@@ -58,16 +67,22 @@ srun --kill-on-bad-exit=1 --cpu-bind=cores \
       export CUDA_VISIBLE_DEVICES=0,1,2,3
       python3 -u -c "
 import os, time, torch, torch.distributed as dist
-dist.init_process_group(backend=\"nccl\")
-rank = dist.get_rank()
+
 local_rank = int(os.environ[\"LOCAL_RANK\"])
-world = dist.get_world_size()
+# Must set CUDA device BEFORE init_process_group to avoid rank-0 GPU collisions in PyTorch 2.4+
 torch.cuda.set_device(local_rank)
+dev = torch.device(f\"cuda:{local_rank}\")
+try:
+    dist.init_process_group(backend=\"nccl\", device_id=dev)
+except TypeError:
+    dist.init_process_group(backend=\"nccl\")
+
+rank = dist.get_rank()
+world = dist.get_world_size()
 
 # 256 MB BF16 tensor (128M elements)
 n_elem = 128 * 1024 * 1024
-x = torch.ones(n_elem, dtype=torch.bfloat16, device=\"cuda\")
-# Warmup
+x = torch.ones(n_elem, dtype=torch.bfloat16, device=dev)
 for _ in range(3):
     dist.all_reduce(x)
 torch.cuda.synchronize()
@@ -79,7 +94,6 @@ for _ in range(iters):
 torch.cuda.synchronize()
 dt = (time.perf_counter() - t0) / iters
 
-# Bus bandwidth = algbw * 2 * (world - 1) / world
 bytes_tensor = n_elem * 2
 algbw_gb_s = (bytes_tensor / 1e9) / dt
 busbw_gb_s = algbw_gb_s * 2.0 * (world - 1) / world

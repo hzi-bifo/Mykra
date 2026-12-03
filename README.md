@@ -33,7 +33,7 @@ Meta-Evo/
 ## Key Features
 
 - **Evo 2 Style Tokenization (`uint8`, 1 byte/bp):**
-  - **`ascii` (default):** Byte-level single-nucleotide tokens (`A=65, C=67, G=71, T=84, N=78`, `<EOD>=0`), compatible with Megatron-Core `NullTokenizer` (`--vocab-size 256 --make-vocab-size-divisible-by 128`). Pass `--no-uppercase` to preserve soft-masking.
+  - **`ascii` (default):** Byte-level single-nucleotide tokens (`A=65, C=67, G=71, T=84, N=78`, `<EOD>=255`), matching Megatron-Core `NullTokenizer` (`eod == 255`) so `--eod-mask-loss --reset-position-ids --reset-attention-mask` cleanly isolate packed contigs. Pass `--no-uppercase` to preserve soft-masking.
   - **`compact`:** 8-token compact `uint8` vocabulary (`PAD=0, BOS=1, EOD=2, A=3, C=4, G=5, T=6, N=7`).
 - **Dual Implementation (Bit-for-Bit Identical Output):**
   - **Rust CLI ([rust/src/main.rs](rust/src/main.rs)):** Zero external crates (compiles offline on air-gapped HPC nodes). Uses a compact **16-bit prefix-indexed sorted `Vec<u64>`** (`SortedKidx`, exact 8 bytes/hash + 512 KB offset table) shared via `Arc`.
