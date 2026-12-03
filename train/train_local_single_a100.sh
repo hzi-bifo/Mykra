@@ -121,6 +121,7 @@ echo "  MODEL_SIZE=${MODEL_SIZE} | STAGE=${STAGE} | SEQ_LENGTH=${SEQ_LENGTH} | C
 echo "  MBS=${MICRO_BATCH_SIZE} | GBS=${GLOBAL_BATCH_SIZE} | ITERS=${TRAIN_ITERS}"
 echo "  DATA_PATH=${DATA_PATH}"
 echo "  CHECKPOINT_DIR=${CHECKPOINT_DIR}"
+echo "  TENSORBOARD_DIR=${TENSORBOARD_DIR}"
 echo "=========================================================================="
 
 if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
@@ -135,3 +136,11 @@ else
     torchrun --standalone --nproc_per_node="${NPROC_PER_NODE}" --master_port="${MASTER_PORT}" \
       "${MEGATRON_DIR}/pretrain_gpt.py" "${MEGATRON_ALL_ARGS[@]}"
 fi
+
+if [[ -f "${REPO_DIR}/scripts/manage_checkpoints.py" ]]; then
+  echo ""
+  python3 "${REPO_DIR}/scripts/manage_checkpoints.py" status "${CHECKPOINT_DIR}" || true
+fi
+echo ""
+echo "[local-a100] View live/recorded TensorBoard curves with:"
+echo "  bash scripts/launch_tensorboard.sh \"${TENSORBOARD_DIR}\""

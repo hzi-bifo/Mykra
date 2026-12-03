@@ -9,6 +9,9 @@
 #   DATA_PATH="..."            (prefix or contents of *_megatron_data_paths.txt)
 #   CHECKPOINT_DIR="..."       (directory for periodic + requeue checkpoints)
 #   LOAD_DIR="..."             (optional: Stage 1 checkpoint dir when starting Stage 2 context extension)
+#   ASYNC_CKPT=0|1             (default: 0 locally, 1 on JUWELS when USE_FSDP=0 -> non-blocking torch_dist saves)
+#   TENSORBOARD_DIR="..."      (directory for TensorBoard event files: loss, PPL, timers, VRAM, grad/param norms)
+#   WANDB_PROJECT="..."        (optional: Weights & Biases project; uses offline mode on JUWELS compute nodes)
 
 MODEL_SIZE="${MODEL_SIZE:-3b}"
 STAGE="${STAGE:-pretrain}"
@@ -124,6 +127,10 @@ SAVE_INTERVAL="${SAVE_INTERVAL:-500}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-500}"
 EVAL_ITERS="${EVAL_ITERS:-20}"
 LOG_INTERVAL="${LOG_INTERVAL:-10}"
+TENSORBOARD_LOG_INTERVAL="${TENSORBOARD_LOG_INTERVAL:-1}"
+TENSORBOARD_QUEUE_SIZE="${TENSORBOARD_QUEUE_SIZE:-100}"
+LOG_PARAMS_NORM="${LOG_PARAMS_NORM:-1}"
+ASYNC_CKPT="${ASYNC_CKPT:-0}"
 DATA_WORKERS="${DATA_WORKERS:-4}"
 DATA_SPLIT="${DATA_SPLIT:-990,5,5}"
 
@@ -235,8 +242,16 @@ LOG_CKPT_ARGS=(
   --timing-log-level 1
 )
 
+if [[ "${LOG_PARAMS_NORM}" == "1" ]]; then
+  LOG_CKPT_ARGS+=(--log-params-norm)
+fi
+
 if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
   LOG_CKPT_ARGS+=(--save "${CHECKPOINT_DIR}")
+  if [[ "${ASYNC_CKPT}" == "1" && "${USE_FSDP}" == "0" ]]; then
+    # Overlap ~40 GB distributed torch_dist checkpoint writes with the next training step
+    LOG_CKPT_ARGS+=(--async-save)
+  fi
   # Resume automatically if checkpoints already exist in CHECKPOINT_DIR
   if [[ -f "${CHECKPOINT_DIR}/latest_checkpointed_iteration.txt" ]]; then
     LOG_CKPT_ARGS+=(--load "${CHECKPOINT_DIR}")
@@ -247,7 +262,25 @@ if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
 fi
 
 if [[ -n "${TENSORBOARD_DIR:-}" ]]; then
-  LOG_CKPT_ARGS+=(--tensorboard-dir "${TENSORBOARD_DIR}")
+  LOG_CKPT_ARGS+=(
+    --tensorboard-dir "${TENSORBOARD_DIR}"
+    --tensorboard-log-interval "${TENSORBOARD_LOG_INTERVAL}"
+    --tensorboard-queue-size "${TENSORBOARD_QUEUE_SIZE}"
+    --log-timers-to-tensorboard
+    --log-memory-to-tensorboard
+    --log-validation-ppl-to-tensorboard
+  )
+fi
+
+if [[ -n "${WANDB_PROJECT:-}" ]]; then
+  WANDB_SAVE_DIR="${WANDB_SAVE_DIR:-${CHECKPOINT_DIR:-.}/wandb}"
+  WANDB_EXP_NAME="${WANDB_EXP_NAME:-meta-evo-${MODEL_SIZE}-${STAGE}}"
+  mkdir -p "${WANDB_SAVE_DIR}"
+  LOG_CKPT_ARGS+=(
+    --wandb-project "${WANDB_PROJECT}"
+    --wandb-exp-name "${WANDB_EXP_NAME}"
+    --wandb-save-dir "${WANDB_SAVE_DIR}"
+  )
 fi
 
 MEGATRON_ALL_ARGS=(

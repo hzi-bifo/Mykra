@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Meta-Evo TensorBoard & Offline WandB Helper (JUWELS Booster Login & Local A100)
+#
+# Starts TensorBoard bound safely to 127.0.0.1 (using host `tensorboard` or the
+# NGC PyTorch Apptainer `.sif` container automatically), prints the exact SSH
+# port-forwarding command for remote viewing, or syncs offline compute-node WandB
+# runs from a login node with internet access.
+#
+# Usage:
+#   # 1. Launch TensorBoard (accepts either TENSORBOARD_DIR or parent CHECKPOINT_DIR,
+#   #    or multiple named runs like "stage1:/path/tb1,stage2:/path/tb2"):
+#   bash scripts/launch_tensorboard.sh /p/scratch/.../ckpts/meta_evo_3b_8k
+#
+#   # 2. On JUWELS login node using the NGC Apptainer .sif image:
+#   CONTAINER_IMAGE=/p/project/.../ngc_pytorch_25.02-py3.sif \
+#     bash scripts/launch_tensorboard.sh /p/scratch/.../ckpts/meta_evo_3b_8k --port 6006
+#
+#   # 3. Sync offline compute-node WandB runs from a JUWELS login node:
+#   bash scripts/launch_tensorboard.sh --sync-wandb /p/scratch/.../ckpts/meta_evo_3b_8k/wandb
+# ==============================================================================
+
+set -euo pipefail
+
+PORT="${TB_PORT:-6006}"
+HOST="${TB_HOST:-127.0.0.1}"
+LOGDIR_SPEC=""
+SYNC_WANDB_DIR=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --port|-p)
+      PORT="${2:?Missing port after --port}"
+      shift 2
+      ;;
+    --host)
+      HOST="${2:?Missing host after --host}"
+      shift 2
+      ;;
+    --sync-wandb)
+      SYNC_WANDB_DIR="${2:?Missing wandb directory after --sync-wandb}"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,21p' "$0"
+      exit 0
+      ;;
+    *)
+      if [[ -z "${LOGDIR_SPEC}" ]]; then
+        LOGDIR_SPEC="$1"
+        shift
+      else
+        echo "Error: Unexpected argument '$1'" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+if command -v module >/dev/null 2>&1; then
+  module load Apptainer-Tools 2>/dev/null || module load apptainer 2>/dev/null || true
+fi
+
+# Mode A: Sync offline WandB runs generated on internet-isolated JUWELS compute nodes
+if [[ -n "${SYNC_WANDB_DIR}" ]]; then
+  if [[ ! -d "${SYNC_WANDB_DIR}" ]]; then
+    echo "Error: WandB directory does not exist: ${SYNC_WANDB_DIR}" >&2
+    exit 1
+  fi
+  echo "[wandb-sync] Syncing offline runs in ${SYNC_WANDB_DIR}..."
+  if command -v wandb >/dev/null 2>&1; then
+    exec wandb sync --include-offline "${SYNC_WANDB_DIR}"/offline-run-*
+  elif [[ -n "${CONTAINER_IMAGE:-}" && -f "${CONTAINER_IMAGE}" ]]; then
+    ABS_WB="$(cd "${SYNC_WANDB_DIR}" && pwd)"
+    exec apptainer exec --bind "${ABS_WB}" "${CONTAINER_IMAGE}" \
+      wandb sync --include-offline "${ABS_WB}"/offline-run-*
+  else
+    echo "Error: 'wandb' CLI not found in PATH and CONTAINER_IMAGE is not set." >&2
+    exit 1
+  fi
+fi
+
+# Mode B: Launch TensorBoard
+if [[ -z "${LOGDIR_SPEC}" ]]; then
+  LOGDIR_SPEC="${TENSORBOARD_DIR:-${CHECKPOINT_DIR:-}}"
+fi
+if [[ -z "${LOGDIR_SPEC}" ]]; then
+  echo "Usage: bash scripts/launch_tensorboard.sh <tensorboard_or_checkpoint_dir> [--port 6006]" >&2
+  exit 1
+fi
+
+TB_ARG="--logdir"
+BIND_DIRS=()
+
+if [[ "${LOGDIR_SPEC}" == *","* || "${LOGDIR_SPEC}" == *":"* ]]; then
+  # Multi-run comparison spec: name1:/path/1,name2:/path/2
+  TB_ARG="--logdir_spec"
+  RESOLVED_SPEC="${LOGDIR_SPEC}"
+  IFS=',' read -r -a PAIRS <<< "${LOGDIR_SPEC}"
+  for pair in "${PAIRS[@]}"; do
+    p_dir="${pair#*:}"
+    if [[ -d "${p_dir}" ]]; then
+      BIND_DIRS+=("$(cd "${p_dir}" && pwd)")
+    fi
+  done
+else
+  if [[ ! -d "${LOGDIR_SPEC}" ]]; then
+    echo "Error: Directory does not exist: ${LOGDIR_SPEC}" >&2
+    exit 1
+  fi
+  # Convenience: if user passed CHECKPOINT_DIR containing a tensorboard/ subfolder, point directly to it
+  if [[ -d "${LOGDIR_SPEC}/tensorboard" ]]; then
+    RESOLVED_SPEC="$(cd "${LOGDIR_SPEC}/tensorboard" && pwd)"
+  else
+    RESOLVED_SPEC="$(cd "${LOGDIR_SPEC}" && pwd)"
+  fi
+  BIND_DIRS+=("${RESOLVED_SPEC}")
+fi
+
+USER_NAME="${USER:-$(whoami)}"
+HOST_FQDN="$(hostname -f 2>/dev/null || hostname)"
+
+echo "=========================================================================="
+echo "Meta-Evo TensorBoard Server"
+echo "  Log dir : ${RESOLVED_SPEC}"
+echo "  Bind    : http://${HOST}:${PORT}"
+echo ""
+echo "  If running on JUWELS Booster login node or a remote A100 server,"
+echo "  run this SSH tunnel on your laptop, then open http://localhost:${PORT} :"
+echo "    ssh -N -L ${PORT}:127.0.0.1:${PORT} ${USER_NAME}@${HOST_FQDN}"
+echo "=========================================================================="
+
+if command -v tensorboard >/dev/null 2>&1; then
+  exec tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+elif python3 -c "import tensorboard" >/dev/null 2>&1; then
+  exec python3 -m tensorboard.main "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+elif [[ -n "${CONTAINER_IMAGE:-}" && -f "${CONTAINER_IMAGE}" ]]; then
+  IFS=, eval 'BIND_ARG="${BIND_DIRS[*]}"'
+  exec apptainer exec --bind "${BIND_ARG}" "${CONTAINER_IMAGE}" \
+    tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+else
+  echo "Error: 'tensorboard' not found on host. Either set CONTAINER_IMAGE=/path/to/ngc_pytorch.sif or run 'pip install tensorboard'." >&2
+  exit 1
+fi

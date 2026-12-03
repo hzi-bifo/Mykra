@@ -69,6 +69,13 @@ fi
 export DATA_PATH="${DATA_PATH:?Set DATA_PATH or DATA_PATH_FILE (from meta-evo-prep --keep-shards)}"
 export MEGATRON_DIR CHECKPOINT_DIR TENSORBOARD_DIR
 
+# JUWELS compute nodes have no outbound internet: default async Lustre checkpoints & offline WandB
+export ASYNC_CKPT="${ASYNC_CKPT:-1}"
+export WANDB_MODE="${WANDB_MODE:-offline}"
+export CKPT_AUTO_PRUNE="${CKPT_AUTO_PRUNE:-1}"
+export CKPT_KEEP_LAST="${CKPT_KEEP_LAST:-3}"
+export CKPT_KEEP_EVERY="${CKPT_KEEP_EVERY:-5000}"
+
 mkdir -p "${CHECKPOINT_DIR}" "${TENSORBOARD_DIR}"
 
 # Source shared 3B Megatron-Core architecture & stage configuration
@@ -112,6 +119,9 @@ if [[ -z "${BIND_PATHS:-}" ]]; then
   if [[ -n "${LOAD_DIR:-}" ]]; then
     CANDIDATE_BINDS+=("${LOAD_DIR}")
   fi
+  if [[ -n "${WANDB_SAVE_DIR:-}" ]]; then
+    CANDIDATE_BINDS+=("${WANDB_SAVE_DIR}")
+  fi
   # Also include parent dirs of all shard prefixes in DATA_PATH
   # shellcheck disable=SC2206
   DP_TOKS=(${DATA_PATH})
@@ -143,7 +153,8 @@ echo "  Nodes      : ${SLURM_NNODES} x 4 A100 40GB (${SLURM_NTASKS} GPUs total)"
 echo "  Master     : ${MASTER_ADDR}:${MASTER_PORT}"
 echo "  Model/Stage: MODEL_SIZE=${MODEL_SIZE}, STAGE=${STAGE}, SEQ_LEN=${SEQ_LENGTH}, CP=${CP_SIZE}, LR=${LR}, USE_FSDP=${USE_FSDP}"
 echo "  Batch      : MBS=${MICRO_BATCH_SIZE}, GBS=${GLOBAL_BATCH_SIZE}"
-echo "  Checkpoints: ${CHECKPOINT_DIR}"
+echo "  Checkpoints: ${CHECKPOINT_DIR} (async=${ASYNC_CKPT}, auto_prune=${CKPT_AUTO_PRUNE}, keep_last=${CKPT_KEEP_LAST}, keep_every=${CKPT_KEEP_EVERY})"
+echo "  TensorBoard: ${TENSORBOARD_DIR}"
 echo "  Container  : ${CONTAINER_IMAGE}"
 echo "  Bind Paths : ${BIND_PATHS}"
 echo "=========================================================================="
@@ -182,14 +193,40 @@ wait "${SRUN_PID}"
 EXIT_CODE=$?
 set -e
 
+post_leg_housekeeping() {
+  # Export latest training/validation metrics CSV + Markdown summary from Slurm logs
+  if [[ -f "${REPO_DIR}/scripts/manage_checkpoints.py" ]]; then
+    python3 "${REPO_DIR}/scripts/manage_checkpoints.py" parse-logs "${SUBMIT_BASE}/logs" \
+      --csv "${CHECKPOINT_DIR}/training_metrics.csv" \
+      --summary-md "${CHECKPOINT_DIR}/training_summary.md" >/dev/null 2>&1 || true
+
+    # Rotate rolling ~40 GB optimizer checkpoints while keeping last N + milestone steps
+    if [[ "${CKPT_AUTO_PRUNE}" == "1" ]]; then
+      python3 "${REPO_DIR}/scripts/manage_checkpoints.py" prune "${CHECKPOINT_DIR}" \
+        --keep-last "${CKPT_KEEP_LAST}" \
+        --keep-every "${CKPT_KEEP_EVERY}" \
+        --remove-incomplete || true
+    fi
+
+    # Optionally archive verified milestone checkpoints + TensorBoard logs from /p/scratch to /p/project
+    if [[ -n "${CKPT_ARCHIVE_DIR:-}" ]]; then
+      python3 "${REPO_DIR}/scripts/manage_checkpoints.py" archive "${CHECKPOINT_DIR}" \
+        --dest "${CKPT_ARCHIVE_DIR}" \
+        --milestones-only --every "${CKPT_KEEP_EVERY}" --latest || true
+    fi
+  fi
+}
+
 if [[ "${REQUEUE_REQUESTED}" == "1" ]]; then
   # Wait again if `wait` was interrupted by the signal trap while Megatron is still saving checkpoint
   set +e
   wait "${SRUN_PID}" 2>/dev/null
   set -e
-  echo "[slurm-signal] Checkpoint save finished; requeuing Slurm job ${SLURM_JOB_ID} for next 24h slot..."
+  post_leg_housekeeping
+  echo "[slurm-signal] Checkpoint save & housekeeping finished; requeuing Slurm job ${SLURM_JOB_ID} for next 24h slot..."
   scontrol requeue "${SLURM_JOB_ID}"
   exit 0
 fi
 
+post_leg_housekeeping
 exit "${EXIT_CODE}"

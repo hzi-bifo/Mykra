@@ -177,7 +177,7 @@ MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
      train/train_juwels_booster.sbatch
    ```
 
-3. **Submit Stage 2 context extension (64k or 128k bp, RoPE scaling + intra-node `CP=4` over NVLink):**
+4. **Submit Stage 2 context extension (64k or 128k bp, RoPE scaling + intra-node `CP=4` over NVLink):**
    ```bash
    sbatch --account=<YOUR_JSC_PROJECT> \
      --export=ALL,STAGE=extend64k,\
@@ -190,9 +190,45 @@ MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
    ```
    *(Use `STAGE=extend128k` for 128k bp, `USE_FSDP=1` to switch from Distributed Optimizer to PyTorch FSDP2, and `--partition=largebooster` if required for 256 nodes on your JSC allocation.)*
 
+### TensorBoard, Telemetry & Checkpoint Management
+
+Both `train/train_juwels_booster.sbatch` and `train/train_local_single_a100.sh` automatically log **loss, validation perplexity, step timers, GPU memory, throughput (TFLOP/s/GPU), and parameter/gradient norms** to `${CHECKPOINT_DIR}/tensorboard` (with optional Weights & Biases support via `WANDB_PROJECT=...`, defaulting to `WANDB_MODE=offline` on internet-isolated JUWELS compute nodes), save distributed `torch_dist` checkpoints (`--async-save` enabled by default on JUWELS), and rotate ~40 GiB optimizer checkpoints at the end of each 24h Slurm leg (`CKPT_KEEP_LAST=3`, `CKPT_KEEP_EVERY=5000`).
+
+- **Launch TensorBoard (locally or on a JUWELS login node via NGC Apptainer `.sif` + SSH tunnel):**
+  ```bash
+  CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/meta-evo-env/ngc_pytorch_25.02-py3.sif \
+    bash scripts/launch_tensorboard.sh /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k --port 6006
+  ```
+- **Sync offline compute-node WandB runs from a login node:**
+  ```bash
+  bash scripts/launch_tensorboard.sh --sync-wandb /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k/wandb
+  ```
+- **Inspect, prune, repair, or archive checkpoints (`/p/scratch` -> `/p/project`), and parse Slurm logs:**
+  ```bash
+  # Inspect checkpoint integrity, active step, disk usage, and TensorBoard files
+  python3 scripts/manage_checkpoints.py status /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k
+
+  # Preview or prune old rolling checkpoints while keeping last 3 + 5k-step milestones
+  python3 scripts/manage_checkpoints.py prune /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
+    --keep-last 3 --keep-every 5000 --remove-incomplete --dry-run
+
+  # Repair after an unclean node crash (removes partial iter_* dirs & fixes latest pointer)
+  python3 scripts/manage_checkpoints.py repair /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k
+
+  # Archive milestone checkpoints + TensorBoard logs from /p/scratch (90-day purge) to /p/project
+  python3 scripts/manage_checkpoints.py archive /p/scratch/<YOUR_JSC_PROJECT>/ckpts/meta_evo_3b_8k \
+    --dest /p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_8k --milestones-only --every 5000 --latest
+
+  # Stitch multi-requeue Slurm logs into CSV + Markdown summary (loss, PPL, Gbp trained, A100 MFU%)
+  python3 scripts/manage_checkpoints.py parse-logs logs \
+    --csv training_metrics.csv --summary-md training_summary.md
+  ```
+  *(Set `CKPT_ARCHIVE_DIR=/p/project/<YOUR_JSC_PROJECT>/archive/meta_evo_3b_8k` when submitting `train/train_juwels_booster.sbatch` to archive milestones automatically after each 24h Slurm slot.)*
+
 ## Tests
 
 ```bash
 python3 tests/test_parity.py
 python3 tests/test_euk_virus_pipeline.py
+python3 tests/test_checkpoints_and_monitoring.py
 ```

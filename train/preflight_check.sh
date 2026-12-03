@@ -177,7 +177,19 @@ if [[ -n "${CHECKPOINT_DIR:-}" ]]; then
   if touch "${PROBE}" 2>/dev/null; then
     rm -f "${PROBE}"
     AVAIL="$(df -Ph "${CHECKPOINT_DIR}" | awk 'NR==2 {print $4}')"
+    AVAIL_KB="$(df -Pk "${CHECKPOINT_DIR}" | awk 'NR==2 {print $4}')"
     ok "CHECKPOINT_DIR writable: ${CHECKPOINT_DIR} (available disk: ${AVAIL})"
+    if [[ "${MODEL_SIZE}" == "3b" && "${AVAIL_KB}" =~ ^[0-9]+$ ]] && (( AVAIL_KB < 150 * 1024 * 1024 )); then
+      warn "CHECKPOINT_DIR has < 150 GiB free (${AVAIL}); a 3B optimizer checkpoint is ~40 GiB (keep >=3x headroom)"
+    fi
+    if [[ -f "${CHECKPOINT_DIR}/latest_checkpointed_iteration.txt" && -f "${REPO_DIR}/scripts/manage_checkpoints.py" ]]; then
+      if python3 "${REPO_DIR}/scripts/manage_checkpoints.py" status "${CHECKPOINT_DIR}" --check-latest >/dev/null 2>&1; then
+        LATEST_IT="$(tr -d '[:space:]' < "${CHECKPOINT_DIR}/latest_checkpointed_iteration.txt")"
+        ok "Existing checkpoint verified for resume (iter_${LATEST_IT})"
+      else
+        fail "Existing checkpoint in ${CHECKPOINT_DIR} failed integrity verification (run: python3 scripts/manage_checkpoints.py status ${CHECKPOINT_DIR})"
+      fi
+    fi
   else
     fail "CHECKPOINT_DIR is not writable: ${CHECKPOINT_DIR}"
   fi
