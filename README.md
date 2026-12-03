@@ -13,6 +13,7 @@ Mykra/
 ├── environment.yml                # Conda-forge spec (Python 3.11, Rust, NCBI datasets, TensorBoard)
 ├── docs/
 │   ├── HANDOFF_SINGLE_A100.md     # Team handoff guide for local single-A100 cluster & speed benchmarks
+│   ├── FIRST_WEEK_TRY_OUT.md      # Week-1 Mykra-350M ablations (N-gap split, SPIRE taxonomy tokens, Bloom sweep)
 │   ├── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
 │   ├── SEQUENCE_DEREPLICATION.md  # Visual guide to --skip-similar-sequences (SVG pipeline & ANI curves)
 │   ├── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
