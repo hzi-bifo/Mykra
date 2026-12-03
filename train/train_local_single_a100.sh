@@ -74,6 +74,16 @@ export CHECKPOINT_DIR="${CHECKPOINT_DIR:-${WORK_DIR}/checkpoints}"
 export TENSORBOARD_DIR="${TENSORBOARD_DIR:-${WORK_DIR}/tensorboard}"
 mkdir -p "${CHECKPOINT_DIR}" "${TENSORBOARD_DIR}"
 
+# Resolve DATA_PATH from DATA_PATH_FILE if given (matches train_juwels_booster.sbatch)
+if [[ -n "${DATA_PATH_FILE:-}" ]]; then
+  if [[ ! -f "${DATA_PATH_FILE}" ]]; then
+    echo "Error: DATA_PATH_FILE does not exist: ${DATA_PATH_FILE}" >&2
+    exit 1
+  fi
+  DATA_PATH="$(cat "${DATA_PATH_FILE}")"
+  export DATA_PATH
+fi
+
 # Generate a tiny synthetic Megatron .bin/.idx dataset if DATA_PATH is not provided
 if [[ -z "${DATA_PATH:-}" ]]; then
   SYNTH_FA="${WORK_DIR}/synth_metagenome.fa"
@@ -88,14 +98,20 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
     for i in range(1000):
         f.write(f">contig_{i}\n{block}\n")
 PY
+    EXTRA_PREP=()
+    if [[ -n "${REF_INDEX:-}" && -f "${REF_INDEX}" ]]; then
+      EXTRA_PREP+=(--ref-index "${REF_INDEX}" --max-ref-containment "${MAX_REF_CONTAINMENT:-0.05}")
+    fi
     if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
       "${REPO_DIR}/rust/target/release/meta-evo-prep" prepare \
         --input "${SYNTH_FA}" --output-prefix "${SYNTH_PREFIX}" \
-        --chunk-size 8192 --exact-chunk-tokens --threads 4
+        --chunk-size 8192 --exact-chunk-tokens \
+        ${EXTRA_PREP[@]+"${EXTRA_PREP[@]}"} --threads 4
     else
       python3 "${REPO_DIR}/python/meta_evo_prep.py" prepare \
         --input "${SYNTH_FA}" --output-prefix "${SYNTH_PREFIX}" \
-        --chunk-size 8192 --exact-chunk-tokens --threads 4
+        --chunk-size 8192 --exact-chunk-tokens \
+        ${EXTRA_PREP[@]+"${EXTRA_PREP[@]}"} --threads 4
     fi
   fi
   export DATA_PATH="${SYNTH_PREFIX}"
@@ -125,8 +141,32 @@ echo "  TENSORBOARD_DIR=${TENSORBOARD_DIR}"
 echo "=========================================================================="
 
 if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
+  CANDIDATE_BINDS=("${REPO_DIR}" "${MEGATRON_DIR}" "${WORK_DIR}" "${CHECKPOINT_DIR}" "${TENSORBOARD_DIR}")
+  # Also bind shard parent directories when DATA_PATH points outside WORK_DIR
+  # shellcheck disable=SC2206
+  DP_TOKS=(${DATA_PATH})
+  if (( ${#DP_TOKS[@]} == 1 )); then
+    CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[0]}")")
+  else
+    for ((i = 1; i < ${#DP_TOKS[@]}; i += 2)); do
+      CANDIDATE_BINDS+=("$(dirname "${DP_TOKS[i]}")")
+    done
+  fi
+  EXISTING_BINDS=()
+  SEEN_BINDS=":"
+  for bp in "${CANDIDATE_BINDS[@]}"; do
+    if [[ -d "${bp}" ]]; then
+      ABS_BP="$(cd "${bp}" && pwd)"
+      if [[ "${SEEN_BINDS}" != *":${ABS_BP}:"* ]]; then
+        EXISTING_BINDS+=("${ABS_BP}")
+        SEEN_BINDS="${SEEN_BINDS}${ABS_BP}:"
+      fi
+    fi
+  done
+  IFS=, eval 'LOCAL_BINDS="${EXISTING_BINDS[*]}"'
+
   apptainer exec --nv \
-    --bind "${REPO_DIR},${MEGATRON_DIR},${WORK_DIR}" \
+    --bind "${LOCAL_BINDS}" \
     --env PYTHONPATH="${MEGATRON_DIR}:${PYTHONPATH:-}" \
     "${CONTAINER_IMAGE}" \
     torchrun --standalone --nproc_per_node="${NPROC_PER_NODE}" --master_port="${MASTER_PORT}" \

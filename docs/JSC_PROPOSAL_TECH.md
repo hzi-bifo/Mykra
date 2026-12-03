@@ -39,3 +39,15 @@ Both configurations train **Mykra-3B** on the same curated **13.58 Tbp** prokary
 - **I/O Strategy:** GPU nodes never access small FASTA files. Offline Rust preprocessing packs sequences into large, balanced binary shards (**20–50 GB per `.bin` file**, `uint8` = **1 byte/bp**) read sequentially via read-only `mmap` (~5–15 MB/s global read rate across the job). Sharded `torch_dist` checkpoints (~40 GiB total) are saved asynchronously (`--async-save`) and auto-pruned (`keep_last=3` + milestones, ~130 GB active).
 - **Data Transfers & Scraping:** Bulk inbound transfer via JSC datamovers during the first 2–4 prep days: **~8–10 TB** compressed `.fna.gz` (Configuration A) or **~24–28 TB** (Configuration B). Outbound transfer back to HZI is **<50 GB** (~6 GB BF16 `safetensors` weights per stage + logs). **No web scraping is required** (compute nodes run offline; inputs come from bulk archives).
 - **Storage Quotas:** `$HOME < 5 GB`; `/p/project` **500 GB** (Configuration A) / **1.0 TB** (Configuration B); `/p/scratch` + `/p/largedata` **25 TB** (Configuration A) / **65 TB** (Configuration B) for active `.bin` shards and staged `.gz` batches during the 56-day window.
+
+---
+
+## 4. Team & Capabilities
+
+- **Prof. Dr. Alice C. McHardy (HZI):** Leads the Department of Computational Biology of Infection Research, focusing on **machine learning for infection research**, computational metagenomics, pathogen genomics, and international benchmarking (**CAMI**).
+- **Dr. Philipp C. Münch (HZI):** Coordinates this project, provides scientific and technical guidance throughout model training, and leads downstream biological evaluation.
+- **Dr. Martin Binder (LMU Munich):** Co-leads neural architecture design, model-based hyperparameter optimization, and scaling methodology for genomic deep learning *[@Martin: adjust/expand if needed]*.
+- **Yichen Han (HZI):** Oversees day-to-day execution on JUWELS Booster, including data sharding, Slurm job orchestration, monitoring, and checkpoint management.
+- **Dr. Askarbek Orakov (Harvard T.H. Chan School of Public Health, External Collaborator):** Contributes **SPIRE v2** dataset expansion and large-scale cluster bioinformatics expertise, and—subject to cluster access—will support Yichen in setting up and maintaining production runs.
+
+**Prior Runs & Selected Team Publications.** Our team jointly developed self-supervised genomic pre-training (**Self-GenomeNet**, *Commun. Biol.* 2023, `10.1038/s42003-023-05310-2`), automated neural architecture optimization for DNA (**GenomeNet-Architect**, *Commun. Biol.* 2024, `10.1038/s42003-024-06161-1`), and community-scale viral profiling (**BAQLaVa**, PMID: `41726920`). On an 8× V100 DGX-1, we also previously trained a single-nucleotide BERT-style model on a smaller subset of this microbial corpus using our `deepG` framework and built **VirusNet** (`github.com/GenomeNet/virusnet-training`) on top of it—giving us an immediate baseline and ready-made downstream evaluation pipeline for **Mykra-3B**.

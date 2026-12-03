@@ -24,8 +24,8 @@ flowchart LR
 
 1. **Repository klonen, Rust-CLI bauen und alle automatischen Tests ausführen:**
    ```bash
-   git clone https://github.com/hzi-bifo/Meta-Evo.git
-   cd Meta-Evo
+   git clone https://github.com/hzi-bifo/Mykra.git
+   cd Mykra
    bash scripts/setup.sh --install-datasets
    ```
 2. **Eukaryotischen Virus-Ausschlussindex (`eukaryotic_viruses.kidx`) bauen:**
@@ -65,8 +65,8 @@ flowchart LR
    export PROJECT_DIR=/p/project/<YOUR_JSC_ACCOUNT>/meta-evo
    mkdir -p "${PROJECT_DIR}"
    cd "${PROJECT_DIR}"
-   git clone https://github.com/hzi-bifo/Meta-Evo.git
-   cd Meta-Evo
+   git clone https://github.com/hzi-bifo/Mykra.git
+   cd Mykra
 
    bash scripts/setup.sh --install-datasets --setup-megatron "${PROJECT_DIR}/env"
    ```

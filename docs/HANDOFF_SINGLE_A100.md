@@ -1,0 +1,197 @@
+# Team Handoff Guide — Local Single-A100 Cluster Verification & Speed Benchmark
+
+This step-by-step handoff checklist is for verifying **Mykra-3B** end-to-end on our **local single-A100 cluster** before launching on JUWELS Booster:
+1. Building the tools and **downloading the NCBI eukaryotic-virus exclusion database** (`eukaryotic_viruses.kidx`),
+2. **Benchmarking binary tokenization (`uint8`) + FracMinHash filtering speed** (with vs. without filter) on real `.fna` / `.fna.gz` files,
+3. Running **NVIDIA Megatron-Core training on 1× NVIDIA A100** (both fast `350m` smoke test and full `3b` memory/throughput verification) + live **TensorBoard**, and
+4. Exporting a **~6 GiB BF16 `LlamaForCausalLM` checkpoint** and running biological + biosafety evaluation.
+
+---
+
+## Important Note Before Starting (Login Node vs. Compute Node)
+
+> [!IMPORTANT]
+> **Run Steps 1 and 2 on a login / head node with internet access** if your cluster's A100 compute nodes are firewalled offline:
+> - **Step 1** optionally downloads the standalone NCBI `datasets` CLI (`./bin/datasets`) and/or pulls the NVIDIA NGC PyTorch Apptainer image + clones `NVIDIA/Megatron-LM`.
+> - **Step 2** downloads all complete **eukaryotic-infecting viral reference genomes** (~10k–12k genomes, ~100 MB compressed) from **NCBI RefSeq** to build `ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx`. Once `.kidx` (~25–40 MB) is built on disk, all preprocessing and GPU training runs **100% offline**.
+
+---
+
+## Step 1: Clone, Build Rust Preprocessor & Run Self-Tests (~1 min)
+
+```bash
+git clone https://github.com/hzi-bifo/Mykra.git
+cd Mykra
+
+# Compiles zero-dependency Rust binary (rust/target/release/meta-evo-prep),
+# downloads ./bin/datasets, and runs all 4 automated verification suites:
+bash scripts/setup.sh --install-datasets
+```
+
+*(If `cargo` / Rust is not installed yet on the cluster login node, install it in user space without root via `curl https://sh.rustup.rs -sSf | sh -s -- -y && source "$HOME/.cargo/env"`, then re-run `bash scripts/setup.sh --install-datasets`.)*
+
+Set up **Megatron-LM** (`core_r0.11.0`) + container (if your cluster uses Apptainer/Singularity; skip `--setup-megatron` if you already have a local NGC Docker container or PyTorch + Megatron Conda environment):
+
+```bash
+# Option A — Pull official NGC PyTorch Apptainer .sif + clone pinned Megatron-LM:
+bash train/build_container_juwels.sh "$PWD/env"
+
+# Option B — Bare host / Conda / Docker environment (just clone pinned Megatron-LM):
+git clone --depth 1 --branch core_r0.11.0 https://github.com/NVIDIA/Megatron-LM.git "$PWD/env/Megatron-LM"
+```
+
+---
+
+## Step 2: Download Eukaryotic-Virus DB & Build Exclusion Index (`.kidx`) (~2–4 min)
+
+We must exclude **only eukaryotic-infecting viruses** while keeping **bacteria, archaea, and bacteriophages**. Run this once on an internet-connected node:
+
+```bash
+# Default backend: queries NCBI Datasets server-side for Viruses (TaxID 10239)
+# restricted strictly to `--host Eukaryota --refseq --complete-only` (no phages downloaded!)
+python3 scripts/download_euk_viruses.py \
+  --output-dir ref_db/eukaryotic_viruses \
+  --k 31 --scaled 10 --threads 16
+```
+
+*(Fallback if NCBI `datasets` is blocked by a proxy: add `--backend virushostdb-refseq`, which uses only Python standard-library HTTPS to cross-reference GenomeNet Virus-Host DB against NCBI RefSeq viral FASTAs.)*
+
+Verify the built index and provenance manifest:
+
+```bash
+./rust/target/release/meta-evo-prep inspect-ref ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx
+cat ref_db/eukaryotic_viruses/download_manifest.json
+```
+
+---
+
+## Step 3: Benchmark Binary Tokenization & Filtering Speed (`--check`)
+
+Now measure real CPU + `gzip` + disk throughput **without vs. with** eukaryotic-virus filtering (`eukaryotic_viruses.kidx`) and generate real `.bin`/`.idx` shards.
+
+### Option A: Benchmark on a Real Metagenome Folder (Recommended)
+
+Point [scripts/benchmark_prep_local.sh](../scripts/benchmark_prep_local.sh) at a folder of `.fa` / `.fna` / `.fna.gz` assemblies (e.g., a few GB of SPIRE / AllTheBacteria / MAG files):
+
+```bash
+THREADS=16 CHECK_SAMPLE_MB=256 \
+  bash scripts/benchmark_prep_local.sh /path/to/your/metagenome_sample_folder
+```
+
+### Option B: Benchmark Without External Files (Synthetic Spiked `.fna.gz`)
+
+If you haven't staged real FASTAs onto the test server yet, run with **no arguments**—it automatically generates 8 `.fna.gz` files (~64 Mbp total) spiked with **5% real eukaryotic-virus contigs** from `ref_db/eukaryotic_viruses` and benchmarks both speed and exact 5% viral drop accuracy:
+
+```bash
+THREADS=16 bash scripts/benchmark_prep_local.sh
+```
+
+### Inspecting the Speed & Filtering Outputs
+
+Look inside `local_prep_benchmark/`:
+- **`bench_check_report.html`**: Open in any browser — self-contained offline dashboard with **5 SVG charts** (throughput without vs. with `.kidx` filtering, multi-thread scaling, file-size distribution, chunk fate breakdown, and dataset runtime projections).
+- **`bench_check_report.md`**: Terminal/GitHub-readable tables.
+- **`bench_check_csv/`**: 6 raw CSV files:
+  - `throughput_summary.csv` — exact `seq_mb_per_s` and `disk_mb_per_s` **without filter vs. with filter** (plus filtering overhead %).
+  - `thread_scaling.csv` — speedup across thread counts on your cluster CPU.
+  - `sample_chunk_fate.csv` — exact counts of `kept`, `dropped_ref` (eukaryotic virus hits), `dropped_n` (`>5%` N), and `dropped_short` (`<1,024` bp).
+  - `runtime_projections.csv` — projected wall-clock hours for 1 TB / 10 TB folders.
+- **`shards/metagenome_8k_megatron_data_paths.txt`**: Ready-to-train Megatron `.bin`/`.idx` shard manifest!
+
+---
+
+## Step 4: Run Megatron-Core Training on the Single A100 GPU
+
+### 4.1 Pre-Flight Validator (Checks Batch Math, `.bin`/`.idx` Shards, Disk & A100 BF16)
+
+Run on the A100 node before training:
+
+```bash
+NODES=1 GPUS_PER_NODE=1 STAGE=pretrain MODEL_SIZE=350m \
+  MEGATRON_DIR="$PWD/env/Megatron-LM" \
+  CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
+  DATA_PATH_FILE="$PWD/local_prep_benchmark/shards/metagenome_8k_megatron_data_paths.txt" \
+  CHECKPOINT_DIR="$PWD/local_smoke_run/checkpoints_350m" \
+  bash train/preflight_check.sh --check-gpu
+```
+*(Omit `CONTAINER_IMAGE=...` if running directly in a bare-host / Conda / Docker PyTorch environment.)*
+
+### 4.2 Fast End-to-End Training Check (`MODEL_SIZE=350m`, ~2 min on 1× A100)
+
+Tests data loading on your filtered shards, `EOD=255` contig masking, periodic `torch_dist` checkpointing (`iter_0000010`, `iter_0000020`), and TensorBoard logging:
+
+```bash
+MODEL_SIZE=350m TRAIN_ITERS=20 SAVE_INTERVAL=10 \
+  MEGATRON_DIR="$PWD/env/Megatron-LM" \
+  CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
+  DATA_PATH_FILE="$PWD/local_prep_benchmark/shards/metagenome_8k_megatron_data_paths.txt" \
+  WORK_DIR="$PWD/local_smoke_run/run_350m" \
+  bash train/train_local_single_a100.sh
+```
+
+### 4.3 Scaling & Memory Check (`MODEL_SIZE=1b` on 1× A100 40 GB, or `MODEL_SIZE=3b` on 1× A100 80 GB)
+
+> [!NOTE]
+> On JUWELS Booster (`512 GPUs`), Mykra-3B's 36.3 GB FP32 Adam optimizer states are sharded across 512 GPUs (**0.07 GB/GPU**). On a **single GPU (`DP=1`)**, optimizer states cannot be sharded across GPUs (~48 GB total for `3b` with Adam). Therefore:
+> - If your local A100 is **40 GB**: run `MODEL_SIZE=1b` (`SEQ_LENGTH=8192`) to verify large-context BF16 throughput & VRAM.
+> - If your local A100 is **80 GB** (or your node has ≥2× A100 40 GB): run the full `MODEL_SIZE=3b` directly!
+
+```bash
+# Use MODEL_SIZE=1b on 1x A100 40GB, or MODEL_SIZE=3b on 1x A100 80GB:
+MODEL_SIZE=1b SEQ_LENGTH=8192 TRAIN_ITERS=10 SAVE_INTERVAL=10 \
+  MEGATRON_DIR="$PWD/env/Megatron-LM" \
+  CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
+  DATA_PATH_FILE="$PWD/local_prep_benchmark/shards/metagenome_8k_megatron_data_paths.txt" \
+  WORK_DIR="$PWD/local_smoke_run/run_large" \
+  bash train/train_local_single_a100.sh
+```
+
+#### If Your Small Cluster Uses Slurm (`sbatch` Wrapper)
+Submit Steps 4.2 + 4.3 as a single-GPU Slurm job:
+```bash
+sbatch --job-name=mykra-1a100 --gres=gpu:1 --cpus-per-task=12 --mem=64G --time=01:00:00 \
+  --wrap="MEGATRON_DIR=$PWD/env/Megatron-LM CONTAINER_IMAGE=$PWD/env/ngc_pytorch_25.02-py3.sif DATA_PATH_FILE=$PWD/local_prep_benchmark/shards/metagenome_8k_megatron_data_paths.txt bash train/train_local_single_a100.sh"
+```
+
+### 4.4 Launch TensorBoard & Inspect Checkpoints
+
+```bash
+# Verify saved checkpoints and TensorBoard event files:
+python3 scripts/manage_checkpoints.py status local_smoke_run/run_350m/checkpoints
+
+# Start TensorBoard (prints exact SSH port-forwarding command for your laptop browser):
+CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
+  bash scripts/launch_tensorboard.sh local_smoke_run/run_350m/checkpoints --port 6006
+```
+
+---
+
+## Step 5: Export Checkpoint (`safetensors`) & Run Bio/Biosafety Eval
+
+Verify the post-training pipeline (stripping optimizer states into a compact BF16 `LlamaForCausalLM` checkpoint and scoring sequences):
+
+```bash
+# Inside NGC container (or host Python with PyTorch installed):
+apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
+  python3 scripts/export_checkpoint.py \
+    --checkpoint local_smoke_run/run_350m/checkpoints \
+    --output-dir local_smoke_run/exported_350m \
+    --model-size 350m --seq-length 4096
+
+# Test clade perplexity + biosafety gap & DNA generation on the exported BF16 checkpoint:
+apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
+  python3 eval/eval_meta_evo.py generate \
+    --model-dir local_smoke_run/exported_350m \
+    --prompt "ATGAAAGCGCT" --max-new-tokens 64
+```
+
+---
+
+## Handoff Sign-Off: 5 Numbers to Record & Share Back
+
+Once finished on the single-A100 cluster, please drop these 5 quick metrics into chat/Slack:
+1. **`eukaryotic_viruses.kidx` build stats:** Genome count, `.kidx` file size (MB), and `unique_hashes` from `download_manifest.json`.
+2. **Tokenization & filtering speed (`throughput_summary.csv`):** `seq_mb_per_s` **without filter** vs. **with filter** (and CPU model + thread count used).
+3. **Chunk fate on real sample (`sample_chunk_fate.csv`):** `% kept`, `% dropped_ref` (eukaryotic virus hits), `% dropped_n`, `% dropped_short`.
+4. **Single-A100 Megatron training telemetry:** `TFLOP/s/GPU`, peak allocated GPU memory (GiB), and confirmation that `iter_0000010` / `iter_0000020` saved & resumed cleanly.
+5. **TensorBoard & Export check:** Confirmation that TensorBoard loss/memory/timer curves loaded and `export_checkpoint.py` produced `model.safetensors`.

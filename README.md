@@ -1,17 +1,20 @@
-# Meta-Evo
+# Mykra (Mykra-3B)
 
-Data preparation, reference-filtering, and pre-flight benchmarking toolkit for training a **3B Single-Nucleotide Metagenomic Foundation Model** with **NVIDIA Megatron-LM / Megatron-Core** (pure BF16 on A100, FSDP/DP, intra-node CP=4 RoPE context extension to 64k–128k bp).
+Data preparation, biosafety reference-filtering, benchmarking, training, and evaluation stack for **Mykra-3B**, a **3B Single-Nucleotide Metagenomic Foundation Model** trained with **NVIDIA Megatron-LM / Megatron-Core** (pure BF16 on A100, Distributed Optimizer / FSDP2, intra-node `CP=4` RoPE context extension to 64k–128k bp).
+
+> **Starting on our local single-A100 cluster?** Follow **[docs/HANDOFF_SINGLE_A100.md](docs/HANDOFF_SINGLE_A100.md)** for the step-by-step handoff checklist (eukaryotic-virus DB download, tokenization/filtering speed benchmark, single-A100 Megatron run, TensorBoard, and BF16 export).
 
 Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, `.bgz`) directly into Megatron-Core's memory-mapped **`MMapIndexedDataset`** format (`.bin` + `.idx`) using `uint8` tokens (1 byte/bp), with optional on-the-fly **FracMinHash canonical k-mer set-containment filtering** against a pre-built reference index (`.kidx`).
 
 ## Repository Layout
 
 ```text
-Meta-Evo/
+Mykra/
 ├── docs/
+│   ├── HANDOFF_SINGLE_A100.md     # Team handoff guide for local single-A100 cluster & speed benchmarks
 │   ├── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
 │   ├── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
-│   └── JSC_PROPOSAL_TECH.md       # Technical compute-time proposal template for JUWELS Booster (JSC/GCS)
+│   └── JSC_PROPOSAL_TECH.md       # Technical JUWELS Booster proposal (Mykra-3B, Configurations A & B)
 ├── eval/
 │   └── eval_meta_evo.py           # Clade perplexity, biosafety gap, zero-shot CDS AUROC, embed & generate
 ├── rust/
@@ -24,6 +27,7 @@ Meta-Evo/
 ├── scripts/
 │   ├── setup.sh                   # One-command build/install (Rust, optional NCBI datasets & NGC .sif) + tests
 │   ├── download_euk_viruses.py    # Direct NCBI eukaryotic-host virus .kidx exclusion builder
+│   ├── benchmark_prep_local.sh    # End-to-end local tokenization + euk-virus filtering speed benchmark
 │   ├── prep_juwels.sbatch         # JUWELS CPU Slurm script (--check + 8k / 64k / 128k long-contig shards)
 │   ├── build_data_blend.py        # Multi-biome weighted Megatron --data-path manifest builder
 │   ├── manage_checkpoints.py      # Checkpoint verifier, pruner, crash repair, archiver & Slurm log parser

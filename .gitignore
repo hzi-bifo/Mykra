@@ -17,6 +17,8 @@ __pycache__/
 *_check_csv/
 ref_db/
 local_smoke_run/
+local_prep_benchmark/
+env/
 logs/
 /bin/
 *.sif

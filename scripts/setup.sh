@@ -104,7 +104,7 @@ fi
 if [[ "${SKIP_TESTS}" == "0" ]]; then
   echo ""
   echo "Running verification tests..."
-  bash -n train/model_config.sh train/build_container_juwels.sh train/train_juwels_booster.sbatch train/train_local_single_a100.sh train/preflight_check.sh train/check_nccl_juwels.sbatch scripts/setup.sh scripts/launch_tensorboard.sh scripts/prep_juwels.sbatch
+  bash -n train/model_config.sh train/build_container_juwels.sh train/train_juwels_booster.sbatch train/train_local_single_a100.sh train/preflight_check.sh train/check_nccl_juwels.sbatch scripts/setup.sh scripts/launch_tensorboard.sh scripts/prep_juwels.sbatch scripts/benchmark_prep_local.sh
   python3 "${REPO_DIR}/tests/test_checkpoints_and_monitoring.py"
   python3 "${REPO_DIR}/tests/test_eval_and_export.py"
   if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
