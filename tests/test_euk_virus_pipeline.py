@@ -43,7 +43,7 @@ def mutate_dna(rng: random.Random, seq: str, rate: float) -> str:
 
 def main() -> None:
     rng = random.Random(123)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         d = Path(tmp)
 
         # 1. Create realistic Virus-Host DB TSV (including segmented RefSeq IDs, phage, archaeal virus)

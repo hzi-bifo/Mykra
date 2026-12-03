@@ -102,17 +102,21 @@ TEST_DATA_PATH="$PWD/ref_db/holdout/shards/test_8k" \
 
 ### Step C — Post-Training Per-Stratum Perplexity & Zero-Shot CDS Evaluation
 ```bash
-# 1. Per-stratum test perplexity + eukaryotic-virus contrast gap:
+# 1. Per-stratum test perplexity + eukaryotic-virus contrast gap (one --panel per stratum, one report):
+PANELS=()
 for f in ref_db/holdout/test/*.fna.gz; do
-  echo "=== Stratum: $(basename "$f" .fna.gz) ==="
-  python3 eval/eval_mykra.py perplexity \
-    --model-dir exported_model \
-    --fasta "$f"
+  PANELS+=(--panel "$(basename "$f" .fna.gz)=$f")
 done
+python3 eval/eval_mykra.py perplexity \
+  --model-dir exported_model \
+  "${PANELS[@]}" \
+  --panel euk_virus_contrast=ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz \
+  --output-dir eval_results/holdout_perplexity
 
 # 2. Zero-shot coding-frame (synonymous vs. premature stop-codon AUROC) on held-out RefSeq CDSs:
 python3 eval/eval_mykra.py zero-shot-cds \
   --model-dir exported_model \
   --cds-fasta ref_db/holdout/cds/test_cds.fna.gz \
-  --max-genes 500
+  --max-records 500 \
+  --output-dir eval_results/holdout_zero_shot_cds
 ```

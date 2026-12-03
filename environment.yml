@@ -17,6 +17,7 @@ dependencies:
   - regex
   - six
   - einops
+  - psutil  # imported by Megatron-Core's torch_dist checkpoint save strategy
   - safetensors
   - tensorboard
   - wandb

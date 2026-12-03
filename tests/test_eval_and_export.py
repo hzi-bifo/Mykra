@@ -43,7 +43,7 @@ def run_cmd(
 
 
 def test_prep_sbatch_data_cache_and_blend() -> None:
-    with tempfile.TemporaryDirectory() as tmp_s:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_s:
         tmp = Path(tmp_s)
 
         # 1. Verify --data-cache-path is automatically wired into MEGATRON_ALL_ARGS
@@ -111,7 +111,7 @@ def test_prep_sbatch_data_cache_and_blend() -> None:
 
 
 def test_export_and_eval_suite() -> None:
-    with tempfile.TemporaryDirectory() as tmp_s:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_s:
         tmp = Path(tmp_s)
         model_dir = tmp / "hf_tiny"
 
@@ -225,7 +225,7 @@ def test_export_and_eval_suite() -> None:
 
 def test_holdout_builder_and_explicit_val_test_paths() -> None:
     rng = random.Random(99)
-    with tempfile.TemporaryDirectory() as tmp_s:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_s:
         tmp = Path(tmp_s)
         offline = tmp / "offline_fa"
         offline.mkdir()

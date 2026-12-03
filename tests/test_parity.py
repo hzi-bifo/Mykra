@@ -53,7 +53,7 @@ def mutate_dna(rng: random.Random, seq: str, rate: float) -> str:
 
 def test_windowed_kidx_merge_and_core_parity() -> None:
     rng = random.Random(42)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         d = Path(tmp)
 
         # Reference 1 (> 524,288 bp to test Python window boundary) + Reference 2 (merged via merge-ref)
@@ -196,7 +196,7 @@ def test_windowed_kidx_merge_and_core_parity() -> None:
 
 
 def test_security_and_error_regressions() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         d = Path(tmp)
 
         # 1. FASTQ file with '>' on quality line must be rejected (Bug 1 fix!)
@@ -264,7 +264,7 @@ def test_security_and_error_regressions() -> None:
 
 def test_check_mode_reports() -> None:
     rng = random.Random(99)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         d = Path(tmp)
         ref_seq = rand_dna(rng, 100_000)
         ref_fa = d / "ref.fa"
@@ -339,7 +339,7 @@ def test_check_mode_reports() -> None:
 
 def test_skip_similar_sequences_and_multiwave_bloom_parity() -> None:
     rng = random.Random(202612)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         d = Path(tmp)
 
         # Build a small reference index to also test zero-cost hash-slice reuse (dedup_scaled >= ref_scaled)

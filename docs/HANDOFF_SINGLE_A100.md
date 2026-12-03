@@ -160,9 +160,19 @@ NODES=1 GPUS_PER_NODE=1 STAGE=pretrain MODEL_SIZE=350m \
 
 ### 4.2 Fast End-to-End Training Check (`MODEL_SIZE=350m`, ~2 min on 1× A100)
 
-Tests data loading on your filtered shards, `EOD=255` contig masking, periodic `torch_dist` checkpointing (`iter_0000010`, `iter_0000020`), and TensorBoard logging:
+Tests data loading on your filtered shards, `EOD=255` contig masking, periodic `torch_dist` checkpointing (`iter_0000010`, `iter_0000020`), resume after a simulated walltime stop, and TensorBoard logging:
 
 ```bash
+# Leg 1: steps 1..10, save iter_0000010, then exit (EXIT_INTERVAL simulates the Slurm walltime stop)
+MODEL_SIZE=350m TRAIN_ITERS=20 SAVE_INTERVAL=10 EXIT_INTERVAL=10 \
+  MEGATRON_DIR="$PWD/env/Megatron-LM" \
+  CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
+  DATA_PATH_FILE="$PWD/local_prep_benchmark/shards/metagenome_8k_megatron_data_paths.txt" \
+  WORK_DIR="$PWD/local_smoke_run/run_350m" \
+  bash train/train_local_single_a100.sh
+
+# Leg 2: resume iter_0000010 -> iter_0000020. Keep TRAIN_ITERS identical: it sets the LR decay length,
+# and Megatron refuses to resume a checkpoint whose schedule differs.
 MODEL_SIZE=350m TRAIN_ITERS=20 SAVE_INTERVAL=10 \
   MEGATRON_DIR="$PWD/env/Megatron-LM" \
   CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
@@ -213,6 +223,11 @@ CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
 Verify the post-training pipeline (stripping optimizer states into a compact BF16 `LlamaForCausalLM` checkpoint and running forward-pass inference):
 
 ```bash
+# Container hygiene for manual `apptainer exec` calls (the repo's launch scripts set these automatically):
+# ignore ~/.local Python 3.12 user packages that would shadow the image's torch, and point Triton at the
+# host driver libs that `--nv` mounts (the image's own compat libcuda path does not exist under `exec`).
+export APPTAINERENV_PYTHONNOUSERSITE=1 APPTAINERENV_TRITON_LIBCUDA_PATH=/.singularity.d/libs
+
 # Inside NGC container (or directly with python3 after `source env/activate_mykra.sh`):
 apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
   python3 scripts/export_checkpoint.py \

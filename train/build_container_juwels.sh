@@ -21,9 +21,13 @@ fi
 SIF_PATH="${TARGET_DIR}/ngc_pytorch_${NGC_TAG}.sif"
 MEGATRON_DIR="${TARGET_DIR}/Megatron-LM"
 
-# Put Apptainer cache on scratch/project filesystem (home quota is small on JSC)
-export APPTAINER_CACHEDIR="${TARGET_DIR}/.apptainer_cache"
-export APPTAINER_TMPDIR="${TARGET_DIR}/.apptainer_tmp"
+# Put Apptainer cache on scratch/project filesystem (home quota is small on JSC).
+# APPTAINER_TMPDIR holds the unpacked image (~20 GB, tens of thousands of small files) and is read back by
+# mksquashfs under proot in rootless builds: on a network filesystem this took ~95 min of a 97 min build on the
+# HZI cluster. Override it with a node-local disk or RAM disk when one is available, e.g.
+#   APPTAINER_TMPDIR=/dev/shm/$USER/apptainer_tmp bash train/build_container_juwels.sh ...
+export APPTAINER_CACHEDIR="${APPTAINER_CACHEDIR:-${TARGET_DIR}/.apptainer_cache}"
+export APPTAINER_TMPDIR="${APPTAINER_TMPDIR:-${TARGET_DIR}/.apptainer_tmp}"
 mkdir -p "${APPTAINER_CACHEDIR}" "${APPTAINER_TMPDIR}"
 
 if [[ ! -f "${SIF_PATH}" ]]; then

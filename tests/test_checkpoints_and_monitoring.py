@@ -43,7 +43,7 @@ def run_cmd(args: list[str], env_extra: dict[str, str] | None = None, check: boo
 
 
 def test_status_prune_repair_archive() -> None:
-    with tempfile.TemporaryDirectory() as tmp_s:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_s:
         tmp = Path(tmp_s)
         ckpt_dir = tmp / "ckpts"
         tb_dir = ckpt_dir / "tensorboard"
@@ -103,7 +103,7 @@ def test_status_prune_repair_archive() -> None:
 
 
 def test_parse_multi_requeue_logs() -> None:
-    with tempfile.TemporaryDirectory() as tmp_s:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_s:
         tmp = Path(tmp_s)
         logs_dir = tmp / "logs"
         logs_dir.mkdir()
@@ -147,7 +147,7 @@ def test_parse_multi_requeue_logs() -> None:
 
 
 def test_tensorboard_wandb_async_and_preflight() -> None:
-    with tempfile.TemporaryDirectory() as tmp_s:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_s:
         tmp = Path(tmp_s)
         ckpt_dir = tmp / "ckpt_8k"
         tb_dir = ckpt_dir / "tensorboard"
@@ -275,7 +275,7 @@ def test_tb_eval_sidecar() -> None:
     sys.path.insert(0, str(REPO_DIR / "scripts"))
     import export_checkpoint as ec
 
-    with tempfile.TemporaryDirectory() as tmp_s:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_s:
         tmp = Path(tmp_s)
         ckpt_dir = tmp / "ckpts"
         tb_dir = ckpt_dir / "tensorboard"

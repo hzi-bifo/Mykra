@@ -102,14 +102,20 @@ ENV_PREFIX="${REPO_DIR}/env/conda_${ENV_NAME}"
 echo "[1/6] Creating/updating Conda environment at ${ENV_PREFIX}..."
 if [[ "${CONDA_MGR}" == *micromamba ]]; then
   "${CONDA_MGR}" create -y -p "${ENV_PREFIX}" -f "${REPO_DIR}/environment.yml"
-  RUN_IN_ENV=("${CONDA_MGR}" run -p "${ENV_PREFIX}")
 else
   if [[ -d "${ENV_PREFIX}" ]]; then
     "${CONDA_MGR}" env update -p "${ENV_PREFIX}" -f "${REPO_DIR}/environment.yml" --prune
   else
     "${CONDA_MGR}" env create -p "${ENV_PREFIX}" -f "${REPO_DIR}/environment.yml"
   fi
-  RUN_IN_ENV=("${CONDA_MGR}" run --no-capture-output -p "${ENV_PREFIX}")
+fi
+# Run every later step with this env's tools first on PATH. `conda run -p` is not reliable for that: with another
+# env already activated in the calling shell, `conda run -p <prefix> python` resolved to the *active* env's python
+# (conda 24.11), so pip installed PyTorch into the user's active env and this env never got it.
+RUN_IN_ENV=(env PATH="${ENV_PREFIX}/bin:${PATH}" CONDA_PREFIX="${ENV_PREFIX}" PYTHONNOUSERSITE=1)
+if ! "${RUN_IN_ENV[@]}" python -c "import os, sys; sys.exit(os.path.realpath(sys.prefix) != os.path.realpath('${ENV_PREFIX}'))"; then
+  echo "Error: 'python' does not resolve to ${ENV_PREFIX}/bin/python; refusing to install into another environment." >&2
+  exit 1
 fi
 
 # 3. Install prebuilt PyTorch wheel (CUDA 12.4 on Linux x86_64; standard wheel elsewhere)
