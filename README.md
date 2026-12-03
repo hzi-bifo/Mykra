@@ -1,0 +1,131 @@
+# Meta-Evo
+
+Data preparation, reference-filtering, and pre-flight benchmarking toolkit for training a **3B Single-Nucleotide Metagenomic Foundation Model** with **NVIDIA Megatron-LM / Megatron-Core** (pure BF16 on A100, FSDP/DP, intra-node CP=4 RoPE context extension to 64k–128k bp).
+
+Converts raw genome and metagenome FASTA files (`.fa`, `.fna`, `.fasta`, `.gz`, `.bgz`) directly into Megatron-Core's memory-mapped **`MMapIndexedDataset`** format (`.bin` + `.idx`) using `uint8` tokens (1 byte/bp), with optional on-the-fly **FracMinHash canonical k-mer set-containment filtering** against a pre-built reference index (`.kidx`).
+
+## Repository Layout
+
+```text
+Meta-Evo/
+├── rust/
+│   ├── Cargo.toml                 # Zero-dependency Rust CLI (compiles offline on HPC)
+│   └── src/
+│       ├── main.rs                # build-ref, merge-ref, inspect-ref, prepare, inspect
+│       └── check.rs               # Folder-inspected --check benchmarks, SVG charts & CSVs
+├── python/
+│   └── meta_evo_prep.py           # Pure Python + NumPy fallback (bit-for-bit identical output)
+├── scripts/
+│   └── download_euk_viruses.py    # Virus-Host DB + NCBI RefSeq eukaryotic virus .kidx builder
+└── tests/
+    ├── test_parity.py             # Rust/Python bit-for-bit parity, edge cases & --check tests
+    └── test_euk_virus_pipeline.py # End-to-end eukaryotic virus exclusion test
+```
+
+## Key Features
+
+- **Evo 2 Style Tokenization (`uint8`, 1 byte/bp):**
+  - **`ascii` (default):** Byte-level single-nucleotide tokens (`A=65, C=67, G=71, T=84, N=78`, `<EOD>=0`), compatible with Megatron-Core `NullTokenizer` (`--vocab-size 256 --make-vocab-size-divisible-by 128`). Pass `--no-uppercase` to preserve soft-masking.
+  - **`compact`:** 8-token compact `uint8` vocabulary (`PAD=0, BOS=1, EOD=2, A=3, C=4, G=5, T=6, N=7`).
+- **Dual Implementation (Bit-for-Bit Identical Output):**
+  - **Rust CLI ([rust/src/main.rs](rust/src/main.rs)):** Zero external crates (compiles offline on air-gapped HPC nodes). Uses a compact **16-bit prefix-indexed sorted `Vec<u64>`** (`SortedKidx`, exact 8 bytes/hash + 512 KB offset table) shared via `Arc`.
+  - **Python Fallback ([python/meta_evo_prep.py](python/meta_evo_prep.py)):** Runs directly inside the NGC PyTorch / Apptainer container with bounded-memory windowed k-mer extraction and read-only `np.memmap` `.kidx` sharing across workers.
+- **HPC Scale & Data Safety:**
+  - `--input-list` & symlink-safe directory traversal with deterministic **LPT file-size-balanced worker sharding**.
+  - `--keep-shards` writes per-worker `.bin`/`.idx` shards directly (1× disk usage, zero merge copy) plus a Megatron `--data-path` manifest.
+  - Strict FASTA header validation rejects accidental `.fastq` / non-FASTA inputs before they can corrupt `.bin`.
+- **Pre-Flight Dataset Check (`--check`):**
+  - Inspects your target folder's file-size histogram, `.gz` expansion ratio, and contig N50, runs an **end-to-end file/gzip/disk benchmark** (both without and with reference filtering), and outputs an offline **HTML dashboard (5 inline SVG charts)**, **Markdown report (Mermaid charts)**, **JSON**, and **6 raw CSV tables** ready for grant reports.
+
+## Build (Rust CLI)
+
+```bash
+cargo build --release --manifest-path rust/Cargo.toml
+```
+
+*(Or skip compilation and replace `./rust/target/release/meta-evo-prep` with `python3 python/meta_evo_prep.py` in all commands below.)*
+
+## Quick Start
+
+### 1. Build a Reference Exclusion Index (`.kidx`)
+
+Build an eukaryotic-host viral exclusion index via GenomeNet Virus-Host DB + NCBI RefSeq Viral FTP (zero extra CLI tools) or NCBI `datasets`:
+
+```bash
+python3 scripts/download_euk_viruses.py \
+  --output-dir ref_db/eukaryotic_viruses \
+  --k 31 --scaled 10 --threads 16
+```
+
+You can also build and merge custom reference indices (e.g., holdout genomes + host + eukaryotic viruses):
+
+```bash
+./rust/target/release/meta-evo-prep build-ref \
+  --input-list holdout_files.txt --output holdout.kidx --k 31 --scaled 10 --threads 32
+
+./rust/target/release/meta-evo-prep merge-ref \
+  --input ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx holdout.kidx \
+  --output exclude_all.kidx
+
+./rust/target/release/meta-evo-prep inspect-ref exclude_all.kidx
+```
+
+### 2. Run Pre-Flight Check & Grant-Figure Benchmark (`--check`)
+
+Inspect your dataset folder and benchmark real end-to-end throughput **without and with** reference filtering before launching a full TB-scale job:
+
+```bash
+./rust/target/release/meta-evo-prep prepare \
+  --input /path/to/metagenome_folder/ \
+  --output-prefix out/metagenome \
+  --ref-index exclude_all.kidx \
+  --keep-shards \
+  --threads 32 \
+  --check --check-sample-mb 128
+```
+
+Generates:
+- `out/metagenome_check_report.html` — self-contained HTML dashboard with 5 inline SVG charts
+- `out/metagenome_check_report.md` — Markdown tables + Mermaid `xychart-beta` plots
+- `out/metagenome_check_report.json` — full machine-readable metrics
+- `out/metagenome_check_csv/` — 6 raw CSV tables (`throughput_summary.csv`, `runtime_projections.csv`, `thread_scaling.csv`, `sample_chunk_fate.csv`, `file_size_distribution.csv`, `dataset_inventory.csv`)
+
+### 3. Chunk, Filter, and Binarize to Megatron `.bin`/`.idx`
+
+```bash
+./rust/target/release/meta-evo-prep prepare \
+  --input-list metagenome_files.txt \
+  --output-prefix out/metagenome \
+  --chunk-size 8192 \
+  --exact-chunk-tokens \
+  --min-chunk-size 1024 \
+  --max-n-frac 0.05 \
+  --reverse-complement \
+  --ref-index exclude_all.kidx \
+  --max-ref-containment 0.05 \
+  --keep-shards \
+  --stats-json out/stats.json \
+  --threads 32
+```
+
+Validate any output shard with:
+
+```bash
+./rust/target/release/meta-evo-prep inspect out/metagenome_shard0000
+```
+
+### 4. Pass to NVIDIA Megatron-LM / Megatron-Core
+
+```bash
+--data-path $(cat out/metagenome_megatron_data_paths.txt) \
+--tokenizer-type NullTokenizer \
+--vocab-size 256 \
+--make-vocab-size-divisible-by 128
+```
+
+## Tests
+
+```bash
+python3 tests/test_parity.py
+python3 tests/test_euk_virus_pipeline.py
+```

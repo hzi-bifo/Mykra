@@ -1,0 +1,23 @@
+# Rust build artifacts
+/rust/target/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated datasets, indices, and check reports
+*.bin
+*.idx
+*.kidx
+*_megatron_data_paths.txt
+*_check_report.html
+*_check_report.md
+*_check_report.json
+*_check_csv/
+ref_db/
+
+# OS / editor files
+.DS_Store
+.vscode/
+.idea/
