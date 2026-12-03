@@ -23,15 +23,15 @@ Both tiers train **Meta-Evo (3.02B parameters, single-nucleotide resolution)** o
 
 **Why the compute request is strictly two-tiered (45–50 active compute days):**
 
-| Metric (45–50 Compute Days, 3B Model) | **Tier 1: 128 Nodes (512 GPUs)** | **Tier 2: 256–512 Nodes (1,024–2,048 GPUs)** |
+| Metric (45–50 Compute Days, 3B Model) | **Tier 1 (Small): 128 Nodes / 512 GPUs** | **Tier 2 (Big): 512 Nodes / 2,048 GPUs** |
 | :--- | :---: | :---: |
-| **Trained Tokens** | **10.4–19.2 T** | **20.8–38.4 T** *(1,024 GPUs)* / **41.6–76.8 T** *(2,048 GPUs)* |
-| **Raw Epochs with SPIRE v1 (29.58 Tbp)** | **0.35–0.65** | 0.70–1.30 *(exceeds 1 unique epoch after dedup)* |
-| **Raw Epochs with SPIRE v2 (93.58 Tbp)** | 0.11–0.21 *(under-sampled)* | **0.22–0.41** *(1,024 GPUs)* / **0.44–0.82** *(2,048 GPUs)* |
-| **Requested Compute Budget** | **138k–154k Node-h** (`553k–614k GPU-h`) | **276k–307k Node-h** (`1.11M–1.23M GPU-h`, 256N) *(up to 2× at 512N)* |
+| **Trained Tokens** | **10.4–19.2 T** | **41.6–76.8 T** |
+| **Raw Epochs with SPIRE v1 (29.58 Tbp)** | **0.35–0.65** *(sweet spot)* | 1.41–2.60 *(multi-epoch over-repetition)* |
+| **Raw Epochs with SPIRE v2 (93.58 Tbp)** | 0.11–0.21 *(under-sampled)* | **0.44–0.82** *(sweet spot)* |
+| **Requested Compute (45–50 d)** | **138k–154k Node-h** (`553k–614k GPU-h`) | **553k–614k Node-h** (`2.21M–2.46M GPU-h`) |
 
-- **Tier 1 (128 nodes / 512 A100 GPUs, `booster`):** Public SPIRE v1 (`29.58 Tbp`) is fully sufficient—512 GPUs train `10.4–19.2 T` tokens in 45–50 days (`0.35–0.65` raw epochs, or ~1 unique pass after overlap removal).
-- **Tier 2 (256–512 nodes / 1,024–2,048 A100 GPUs, `booster` / `largebooster`):** Requested **only if Private SPIRE v2 (`93.58 Tbp`) is available**. On SPIRE v1, ≥1,024 GPUs would repeat deduplicated genomes across multiple epochs; with SPIRE v2 (~3× larger total corpus, 5× larger metagenomic assembly fraction), ≥1,024–2,048 GPUs are required to sample a meaningful fraction (`0.22–0.82` epochs) within the fixed 8-week window.
+- **Tier 1 — Small (`128 nodes × 4 A100 = 512 GPUs`, `booster`):** With our base set + public SPIRE v1 (`29.58 Tbp`), 512 GPUs train `10.4–19.2 T` tokens in 45–50 days (`0.35–0.65` raw epochs, or ~1 unique pass after overlap deduplication). Public SPIRE v1 is therefore completely sufficient for 512 GPUs.
+- **Tier 2 — Big (`512 nodes × 4 A100 = 2,048 GPUs`, `largebooster`):** Requested **only if Private SPIRE v2 (`93.58 Tbp`, via Harvard/EMBL collaboration) is available**. On SPIRE v1, 2,048 GPUs would cycle through `1.4–2.6` raw epochs (3+ epochs after deduplication); with SPIRE v2 (5× more metagenomic assemblies, 3.2× larger total corpus), 2,048 GPUs hit the exact same single-pass regime (`0.44–0.82` raw epochs) within the fixed 8-week window.
 
 ---
 
@@ -41,8 +41,8 @@ Both tiers train **Meta-Evo (3.02B parameters, single-nucleotide resolution)** o
 - **Codes & Readiness:** Our complete stack is implemented, tested, and ready to run immediately. Rather than custom training loops, we use **NVIDIA Megatron-Core** (`core_r0.11.0`) inside official **NGC PyTorch Apptainer containers** (`25.02-py3`, pure BF16, FlashAttention-2, NCCL over InfiniBand HDR200 `ib0`), paired with a zero-dependency **Rust streaming CLI (`meta-evo-prep`)** for FASTA binarization and canonical 31-mer FracMinHash exclusion of NCBI RefSeq eukaryotic viruses, plus live **TensorBoard** telemetry.
 - **Single-Node Utilization (100%):** Each JUWELS Booster node runs 4 Slurm tasks (`1 task / A100 40 GB GPU`), binding all **48/48 physical AMD EPYC cores** (`12 cores/GPU` for dataloader workers) and all **4/4 HDR200 InfiniBand adapters** (100 GB/s bidirectional/node), achieving ~160–180 TFLOP/s/GPU (~52–58% BF16 MFU on 1 node).
 - **Parallelism, Job Sizes & Scaling Efficiency:** Because 3.02B BF16 weights take only 6.05 GB, we set **`TP=1, PP=1`** (zero pipeline bubbles or tensor-parallel all-reduces):
-  - *Stage 1 (`8k bp`):* Pure Data Parallelism (`DP=512` at 128 nodes; `DP=1,024–2,048` in Tier 2) with **Megatron Distributed Optimizer** and overlapped bucket collectives (`--overlap-grad-reduce --overlap-param-gather`).
-  - *Stage 2 (`64k–128k bp`):* Hybrid **intra-node Context Parallelism (`CP=4` strictly over 600 GB/s NVLink)** × inter-node `DP`.
+  - *Stage 1 (`8k bp`):* Pure Data Parallelism (`DP=512` at 128 nodes in Tier 1; `DP=2,048` at 512 nodes in Tier 2) with **Megatron Distributed Optimizer** and overlapped bucket collectives (`--overlap-grad-reduce --overlap-param-gather`).
+  - *Stage 2 (`64k–128k bp`):* Hybrid **intra-node Context Parallelism (`CP=4` strictly over 600 GB/s NVLink)** × inter-node `DP` (`DP=128` in Tier 1; `DP=512` in Tier 2).
   - *Production jobs & scaling:* Continuous **24h Slurm jobs** chained automatically via pre-walltime `SIGTERM` checkpointing (`--exit-signal-handler`) and `scontrol requeue`. Inter-node InfiniBand traffic stays constant at **~12.1 GB per step** (<10% of HDR200 node bandwidth, overlapped with backward compute), maintaining **~88–95% scaling efficiency** from 1 node up to 128–512 nodes.
 - **Memory Footprint:** **~22–25 GB / 40 GB GPU VRAM** in Stage 1 and **~27–31 GB / 40 GB** in Stage 2 (`MBS=1`, sharded FP32 optimizer states <0.1 GB/GPU, activation checkpointing); **~50 GB / 512 GB Host RAM** per node.
 
