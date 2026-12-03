@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 450" width="100%" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <marker id="arrowPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#db2777"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <rect width="980" height="450" rx="14" fill="url(#bgGrad)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <text x="26" y="34" font-size="18" font-weight="700" fill="#0f172a">Streaming Contig Dereplication (--skip-similar-sequences)</text>
+  <text x="26" y="54" font-size="12.5" fill="#475569">Single-pass canonical 31-mer FracMinHash reuses hashes across reference filtering and live cache-blocked atomic Bloom dereplication</text>
+
+  <!-- Column 1: Priority-Ordered Input Stream -->
+  <rect x="24" y="76" width="212" height="346" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="130" y="100" text-anchor="middle" font-size="13" font-weight="700" fill="#1e293b">1. Priority Input Stream</text>
+  <text x="130" y="116" text-anchor="middle" font-size="11" fill="#64748b">(Highest curation claims bits first)</text>
+
+  <rect x="38" y="132" width="184" height="52" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="48" y="152" font-size="12" font-weight="700" fill="#1d4ed8">Wave 1: Curated Refs</text>
+  <text x="48" y="170" font-size="11" fill="#334155">RefSeq, AMR, HumGut, rRNA</text>
+
+  <rect x="38" y="196" width="184" height="52" rx="7" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <text x="48" y="216" font-size="12" font-weight="700" fill="#15803d">Wave 2: Curated MAGs</text>
+  <text x="48" y="234" font-size="11" fill="#334155">Segata, MouseGut, MGV Phages</text>
+
+  <rect x="38" y="260" width="184" height="64" rx="7" fill="#fefce8" stroke="#eab308" stroke-width="1.5"/>
+  <text x="48" y="280" font-size="12" font-weight="700" fill="#a16207">Wave 3: AllTheBacteria</text>
+  <text x="48" y="297" font-size="11" fill="#334155">3.09M isolates (12.67 Tbp)</text>
+  <text x="48" y="313" font-size="10.5" fill="#854d0e">High clonal isolate redundancy!</text>
+
+  <rect x="38" y="336" width="184" height="68" rx="7" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="48" y="356" font-size="12" font-weight="700" fill="#6d28d9">Wave 4: SPIRE v1 / v2</text>
+  <text x="48" y="373" font-size="11" fill="#334155">16 - 80 Tbp assemblies</text>
+  <text x="48" y="389" font-size="10.5" fill="#5b21b6">Overlaps with Wave 1-3 skipped</text>
+
+  <!-- Arrow Col 1 -> Col 2 -->
+  <line x1="236" y1="248" x2="274" y2="248" stroke="#475569" stroke-width="2.2" marker-end="url(#arrowSlate)"/>
+
+  <!-- Column 2: Shared Rolling 31-mer Engine + Gate A -->
+  <rect x="280" y="96" width="218" height="132" rx="10" fill="#ffffff" stroke="#6366f1" stroke-width="1.8"/>
+  <text x="389" y="120" text-anchor="middle" font-size="13" font-weight="700" fill="#312e81">2. Shared 31-mer Sketch</text>
+  <text x="389" y="139" text-anchor="middle" font-size="11.5" fill="#4338ca">Window W (8,191 bp + EOD)</text>
+  <text x="389" y="158" text-anchor="middle" font-size="11" fill="#475569">Canonical min(fwd, rev) -&gt; splitmix64</text>
+  <rect x="296" y="170" width="186" height="44" rx="6" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="389" y="188" text-anchor="middle" font-size="11" font-weight="600" fill="#3730a3">Zero extra hashing pass:</text>
+  <text x="389" y="204" text-anchor="middle" font-size="10.5" fill="#4338ca">Dedup slice (1/250) C= Ref slice (1/10)</text>
+
+  <!-- Gate A: Ref Index -->
+  <rect x="280" y="268" width="218" height="114" rx="10" fill="#fff1f2" stroke="#f43f5e" stroke-width="1.5"/>
+  <text x="389" y="291" text-anchor="middle" font-size="12.5" font-weight="700" fill="#be123c">Gate A: Static Ref Index (.kidx)</text>
+  <text x="389" y="309" text-anchor="middle" font-size="11" fill="#881337">eukaryotic_viruses.kidx (scaled=10)</text>
+  <text x="389" y="328" text-anchor="middle" font-size="11.5" font-weight="600" fill="#9f1239">C(W, Ref) &gt;= 0.05 ?</text>
+  <text x="389" y="348" text-anchor="middle" font-size="11" fill="#dc2626">Yes -&gt; Discard (dropped_ref)</text>
+  <text x="389" y="366" text-anchor="middle" font-size="11" fill="#059669">No -&gt; Pass sketch slice to Gate B</text>
+
+  <line x1="389" y1="228" x2="389" y2="262" stroke="#475569" stroke-width="2" marker-end="url(#arrowSlate)"/>
+  <line x1="498" y1="325" x2="538" y2="245" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+
+  <!-- Column 3: Gate B - Cache-Blocked Atomic Bloom Filter -->
+  <rect x="544" y="76" width="238" height="346" rx="10" fill="#ffffff" stroke="#0ea5e9" stroke-width="2"/>
+  <text x="663" y="100" text-anchor="middle" font-size="13" font-weight="700" fill="#0c4a6e">3. Gate B: Live Atomic Bloom</text>
+  <text x="663" y="117" text-anchor="middle" font-size="11" fill="#0369a1">64-byte Cache-Line Blocks (8 x AtomicU64)</text>
+
+  <!-- Visual 8-word cache-line block -->
+  <rect x="560" y="129" width="206" height="58" rx="6" fill="#f0f9ff" stroke="#7dd3fc"/>
+  <text x="663" y="145" text-anchor="middle" font-size="10.5" font-weight="600" fill="#075985">1 Hash -&gt; 1 CPU Cache Line (8 Bit Probes)</text>
+  <g transform="translate(568, 153)">
+    <rect x="0"   y="0" width="22" height="24" rx="3" fill="#0284c7"/><text x="11"  y="16" text-anchor="middle" font-size="10" fill="#fff" font-weight="700">1</text>
+    <rect x="24"  y="0" width="22" height="24" rx="3" fill="#e0f2fe"/><text x="35"  y="16" text-anchor="middle" font-size="10" fill="#0369a1">0</text>
+    <rect x="48"  y="0" width="22" height="24" rx="3" fill="#0284c7"/><text x="59"  y="16" text-anchor="middle" font-size="10" fill="#fff" font-weight="700">1</text>
+    <rect x="72"  y="0" width="22" height="24" rx="3" fill="#0284c7"/><text x="83"  y="16" text-anchor="middle" font-size="10" fill="#fff" font-weight="700">1</text>
+    <rect x="96"  y="0" width="22" height="24" rx="3" fill="#e0f2fe"/><text x="107" y="16" text-anchor="middle" font-size="10" fill="#0369a1">0</text>
+    <rect x="120" y="0" width="22" height="24" rx="3" fill="#0284c7"/><text x="131" y="16" text-anchor="middle" font-size="10" fill="#fff" font-weight="700">1</text>
+    <rect x="144" y="0" width="22" height="24" rx="3" fill="#0284c7"/><text x="155" y="16" text-anchor="middle" font-size="10" fill="#fff" font-weight="700">1</text>
+    <rect x="168" y="0" width="22" height="24" rx="3" fill="#0284c7"/><text x="179" y="16" text-anchor="middle" font-size="10" fill="#fff" font-weight="700">1</text>
+  </g>
+
+  <!-- 3 Concrete Contig Scenarios -->
+  <rect x="558" y="200" width="210" height="62" rx="6" fill="#ecfdf5" stroke="#10b981" stroke-width="1.4"/>
+  <text x="568" y="218" font-size="11.5" font-weight="700" fill="#065f46">E. coli Isolate #1 (Novel)</text>
+  <text x="568" y="234" font-size="11" fill="#047857">Seen hits: 0 / 33 (0% &lt; 80%)</text>
+  <text x="568" y="250" font-size="10.5" font-weight="600" fill="#059669">-&gt; KEEP + fetch_or bits into Bloom</text>
+
+  <rect x="558" y="274" width="210" height="62" rx="6" fill="#fdf2f8" stroke="#ec4899" stroke-width="1.4"/>
+  <text x="568" y="292" font-size="11.5" font-weight="700" fill="#9d174d">E. coli Isolate #2..#50,000</text>
+  <text x="568" y="308" font-size="11" fill="#be185d">Seen hits: 31 / 33 (94% &gt;= 80%)</text>
+  <text x="568" y="324" font-size="10.5" font-weight="600" fill="#db2777">-&gt; SKIP (dropped_similar)</text>
+
+  <rect x="558" y="348" width="210" height="62" rx="6" fill="#ecfdf5" stroke="#10b981" stroke-width="1.4"/>
+  <text x="568" y="366" font-size="11.5" font-weight="700" fill="#065f46">Novel Soil / Marine MAG</text>
+  <text x="568" y="382" font-size="11" fill="#047857">Seen hits: 1 / 33 (3% &lt; 80%)</text>
+  <text x="568" y="398" font-size="10.5" font-weight="600" fill="#059669">-&gt; KEEP + fetch_or bits into Bloom</text>
+
+  <!-- Column 4: Outputs -->
+  <line x1="782" y1="230" x2="818" y2="185" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+  <line x1="782" y1="305" x2="818" y2="305" stroke="#db2777" stroke-width="2.2" marker-end="url(#arrowPink)"/>
+  <line x1="782" y1="380" x2="818" y2="210" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+
+  <rect x="824" y="122" width="134" height="114" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+  <text x="891" y="148" text-anchor="middle" font-size="12.5" font-weight="700" fill="#065f46">Megatron Shards</text>
+  <text x="891" y="168" text-anchor="middle" font-size="11.5" fill="#047857">*.bin + *.idx</text>
+  <text x="891" y="188" text-anchor="middle" font-size="10.5" fill="#065f46">1 byte/bp uint8</text>
+  <text x="891" y="204" text-anchor="middle" font-size="10.5" fill="#065f46">Non-redundant</text>
+  <text x="891" y="220" text-anchor="middle" font-size="10.5" fill="#065f46">diversity preserved</text>
+
+  <rect x="824" y="268" width="134" height="76" rx="10" fill="#fdf2f8" stroke="#db2777" stroke-width="1.5"/>
+  <text x="891" y="294" text-anchor="middle" font-size="12" font-weight="700" fill="#9d174d">Skipped Clones</text>
+  <text x="891" y="313" text-anchor="middle" font-size="10.5" fill="#be185d">Logged in stats.json</text>
+  <text x="891" y="329" text-anchor="middle" font-size="10.5" fill="#be185d">&amp; --check CSV/HTML</text>
+
+  <rect x="824" y="360" width="134" height="62" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="891" y="383" text-anchor="middle" font-size="11.5" font-weight="700" fill="#075985">Optional Snapshot</text>
+  <text x="891" y="400" text-anchor="middle" font-size="10.5" fill="#0369a1">--save-dedup-bloom</text>
+  <text x="891" y="414" text-anchor="middle" font-size="10" fill="#0369a1">(carry across waves)</text>
+</svg>

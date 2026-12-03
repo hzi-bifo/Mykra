@@ -93,6 +93,15 @@ if [[ "${REVERSE_COMPLEMENT}" == "1" ]]; then
   EXTRA_PREP_ARGS+=(--reverse-complement)
 fi
 
+if [[ "${SKIP_SIMILAR:-0}" == "1" ]]; then
+  EXTRA_PREP_ARGS+=(
+    --skip-similar-sequences
+    --similarity-threshold "${SIMILARITY_THRESHOLD:-0.80}"
+    --dedup-scaled "${DEDUP_SCALED:-250}"
+    --dedup-bloom-mb "${DEDUP_BLOOM_MB:-24576}"
+  )
+fi
+
 if [[ -x "${REPO_DIR}/rust/target/release/meta-evo-prep" ]]; then
   PREP_CMD=("${REPO_DIR}/rust/target/release/meta-evo-prep")
 else

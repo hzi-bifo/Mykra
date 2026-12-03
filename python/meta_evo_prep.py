@@ -25,6 +25,7 @@ import struct
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -50,6 +51,9 @@ MEGATRON_DTYPE_SIZES = {
 # Reference K-mer index (.kidx) constants
 KIDX_MAGIC = b"MEKIDX01"
 KIDX_HEADER_BYTES = 25  # 8B magic + 1B k + 8B scaled + 8B count
+BLOOM_MAGIC = b"MYKRABF1"
+BLOOM_HEADER_BYTES = 25
+_BLOOM_SHIFTS = np.array([0, 6, 12, 18, 24, 30, 36, 42], dtype=np.uint64)
 U64_MAX = (1 << 64) - 1
 
 # Window size (bp) for bounded-memory vectorized k-mer extraction in Python
@@ -444,17 +448,76 @@ def _is_ref_match(
     k: int,
     scaled: int,
     max_ref_containment: float,
-) -> bool:
-    """Return True if chunk FracMinHash set-containment in ref_hashes >= threshold (with >=1 hit)."""
+) -> tuple[bool, np.ndarray]:
+    """Return `(is_match, extracted_unique_hashes)` for chunk FracMinHash set-containment."""
     h = extract_fracminhash_kmers(chunk_bytes, k, scaled)
     if h.size == 0:
-        return False
+        return False, h
     idx = np.searchsorted(ref_hashes, h)
     in_bounds = idx < ref_hashes.size
     hits = int(np.sum(ref_hashes[idx[in_bounds]] == h[in_bounds]))
     if hits == 0:
+        return False, h
+    return (float(hits) / float(h.size)) >= max_ref_containment, h
+
+
+class BlockedBloomFilter:
+    """64-byte cache-line blocked Bloom filter (`8 x uint64` per block), bit-for-bit identical to Rust."""
+
+    def __init__(self, k: int, scaled: int, num_blocks: int, words: np.ndarray) -> None:
+        self.k = k
+        self.scaled = scaled
+        self.num_blocks = num_blocks
+        # shape: (num_blocks, 8), dtype='<u8'
+        self.words = words
+
+    @classmethod
+    def new_mb(cls, k: int, scaled: int, size_mb: int) -> "BlockedBloomFilter":
+        nbytes = max(1, int(size_mb)) * 1024 * 1024
+        num_blocks = max(1, nbytes // 64)
+        words = np.zeros((num_blocks, 8), dtype="<u8")
+        return cls(k, scaled, num_blocks, words)
+
+    @classmethod
+    def load_metadata_and_words(cls, path: Path) -> "BlockedBloomFilter":
+        st = path.stat()
+        if st.st_size < BLOOM_HEADER_BYTES:
+            raise ValueError(f"Truncated Bloom filter file: {path}")
+        with open(path, "rb") as f:
+            magic = f.read(8)
+            if magic != BLOOM_MAGIC:
+                raise ValueError(f"Invalid Bloom filter magic in {path}: {magic!r}")
+            hdr = f.read(17)
+            k, scaled, num_blocks = struct.unpack("<BQQ", hdr)
+            if k < 1 or k > 31 or scaled < 1 or num_blocks < 1:
+                raise ValueError(f"Invalid Bloom header in {path}")
+            expected = BLOOM_HEADER_BYTES + num_blocks * 64
+            if st.st_size != expected:
+                raise ValueError(f"Corrupted Bloom size in {path}: expected {expected}, got {st.st_size}")
+            words = np.frombuffer(f.read(num_blocks * 64), dtype="<u8").reshape((num_blocks, 8)).copy()
+        return cls(int(k), int(scaled), int(num_blocks), words)
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(BLOOM_MAGIC)
+            f.write(struct.pack("<BQQ", self.k, self.scaled, self.num_blocks))
+            f.write(np.ascontiguousarray(self.words, dtype="<u8").tobytes())
+
+    def check_or_insert(self, hashes: np.ndarray, threshold: float) -> bool:
+        if hashes.size == 0:
+            return False
+        with np.errstate(over="ignore"):
+            m1 = _splitmix64_vec(hashes ^ np.uint64(0xD6E8FEB86659FD93))
+            m2 = _splitmix64_vec(m1)
+        blocks = (m1 % np.uint64(self.num_blocks)).astype(np.intp)
+        masks = np.uint64(1) << ((m2[:, None] >> _BLOOM_SHIFTS[None, :]) & np.uint64(63))
+        present = np.all((self.words[blocks] & masks) == masks, axis=1)
+        hits = int(np.count_nonzero(present))
+        if hits > 0 and (float(hits) / float(hashes.size)) >= threshold:
+            return True
+        np.bitwise_or.at(self.words, blocks, masks)
         return False
-    return (float(hits) / float(h.size)) >= max_ref_containment
 
 
 def _prepare_worker(
@@ -472,6 +535,8 @@ def _prepare_worker(
     reverse_complement: bool,
     ref_index_path: Optional[str],
     max_ref_containment: float,
+    bloom_spec: Optional[tuple[Optional[str], int, int, int, float]] = None,
+    local_bloom: Optional[BlockedBloomFilter] = None,
 ) -> tuple[int, str, list[int], dict[str, int]]:
     lut, eod_token, n_token = _build_lut(vocab, uppercase)
     ref_hashes = None
@@ -480,6 +545,18 @@ def _prepare_worker(
     if ref_index_path is not None:
         ref_k, ref_scaled, ref_hashes = load_kidx(Path(ref_index_path), mmap_mode=True)
 
+    shm_handle: Optional[SharedMemory] = None
+    bf: Optional[BlockedBloomFilter] = local_bloom
+    sim_threshold = 0.80
+    if bf is None and bloom_spec is not None:
+        shm_name, bk, bscaled, bblocks, sim_threshold = bloom_spec
+        if shm_name is not None:
+            shm_handle = SharedMemory(name=shm_name, create=False)
+            words = np.ndarray((bblocks, 8), dtype="<u8", buffer=shm_handle.buf)
+            bf = BlockedBloomFilter(bk, bscaled, bblocks, words)
+    elif bloom_spec is not None:
+        sim_threshold = bloom_spec[4]
+
     seq_lengths: list[int] = []
     stats = {
         "records": 0,
@@ -487,58 +564,82 @@ def _prepare_worker(
         "chunks_dropped_short": 0,
         "chunks_dropped_n": 0,
         "chunks_dropped_ref": 0,
+        "chunks_dropped_similar": 0,
         "tokens_written": 0,
     }
     eod_byte = bytes([eod_token])
 
-    with open(shard_bin_path, "wb") as bin_f:
-        for p in file_paths:
-            for seq in iter_fasta_records(Path(p)):
-                stats["records"] += 1
-                seq_len = len(seq)
-                if seq_len < min_chunk_size:
-                    stats["chunks_dropped_short"] += 1
-                    continue
-
-                pos = 0
-                while pos < seq_len:
-                    end = min(pos + chunk_size, seq_len)
-                    chunk = seq[pos:end]
-                    if len(chunk) < min_chunk_size:
+    try:
+        with open(shard_bin_path, "wb") as bin_f:
+            for p in file_paths:
+                for seq in iter_fasta_records(Path(p)):
+                    stats["records"] += 1
+                    seq_len = len(seq)
+                    if seq_len < min_chunk_size:
                         stats["chunks_dropped_short"] += 1
-                        break
+                        continue
 
-                    chunk_arr = np.frombuffer(chunk, dtype=np.uint8)
-                    tokens = lut[chunk_arr]
-                    n_frac = float(np.count_nonzero(tokens == n_token)) / float(len(tokens))
-                    if n_frac > max_n_frac:
-                        stats["chunks_dropped_n"] += 1
-                    elif ref_hashes is not None and ref_hashes.size > 0 and _is_ref_match(
-                        chunk, ref_hashes, ref_k, ref_scaled, max_ref_containment
-                    ):
-                        stats["chunks_dropped_ref"] += 1
-                    else:
-                        bin_f.write(tokens.tobytes())
-                        tlen = len(tokens)
-                        if append_eod:
-                            bin_f.write(eod_byte)
-                            tlen += 1
-                        seq_lengths.append(tlen)
-                        stats["chunks_written"] += 1
-                        stats["tokens_written"] += tlen
+                    pos = 0
+                    while pos < seq_len:
+                        end = min(pos + chunk_size, seq_len)
+                        chunk = seq[pos:end]
+                        if len(chunk) < min_chunk_size:
+                            stats["chunks_dropped_short"] += 1
+                            break
 
-                        if reverse_complement:
-                            rc_tokens = lut[_REVCOMP_LUT[chunk_arr[::-1]]]
-                            bin_f.write(rc_tokens.tobytes())
-                            if append_eod:
-                                bin_f.write(eod_byte)
-                            seq_lengths.append(tlen)
-                            stats["chunks_written"] += 1
-                            stats["tokens_written"] += tlen
+                        chunk_arr = np.frombuffer(chunk, dtype=np.uint8)
+                        tokens = lut[chunk_arr]
+                        n_frac = float(np.count_nonzero(tokens == n_token)) / float(len(tokens))
+                        if n_frac > max_n_frac:
+                            stats["chunks_dropped_n"] += 1
+                        else:
+                            dropped_ref = False
+                            ref_extracted_h: Optional[np.ndarray] = None
+                            if ref_hashes is not None and ref_hashes.size > 0:
+                                dropped_ref, ref_extracted_h = _is_ref_match(
+                                    chunk, ref_hashes, ref_k, ref_scaled, max_ref_containment
+                                )
+                            if dropped_ref:
+                                stats["chunks_dropped_ref"] += 1
+                            else:
+                                dropped_sim = False
+                                if bf is not None:
+                                    if ref_extracted_h is not None and bf.k == ref_k and bf.scaled >= ref_scaled:
+                                        max_b = np.uint64(U64_MAX // bf.scaled)
+                                        cut = int(np.searchsorted(ref_extracted_h, max_b, side="right"))
+                                        d_hashes = ref_extracted_h[:cut]
+                                    else:
+                                        d_hashes = extract_fracminhash_kmers(chunk, bf.k, bf.scaled)
+                                    if bf.check_or_insert(d_hashes, sim_threshold):
+                                        dropped_sim = True
 
-                    if end == seq_len:
-                        break
-                    pos += stride
+                                if dropped_sim:
+                                    stats["chunks_dropped_similar"] += 1
+                                else:
+                                    bin_f.write(tokens.tobytes())
+                                    tlen = len(tokens)
+                                    if append_eod:
+                                        bin_f.write(eod_byte)
+                                        tlen += 1
+                                    seq_lengths.append(tlen)
+                                    stats["chunks_written"] += 1
+                                    stats["tokens_written"] += tlen
+
+                                    if reverse_complement:
+                                        rc_tokens = lut[_REVCOMP_LUT[chunk_arr[::-1]]]
+                                        bin_f.write(rc_tokens.tobytes())
+                                        if append_eod:
+                                            bin_f.write(eod_byte)
+                                        seq_lengths.append(tlen)
+                                        stats["chunks_written"] += 1
+                                        stats["tokens_written"] += tlen
+
+                        if end == seq_len:
+                            break
+                        pos += stride
+    finally:
+        if shm_handle is not None:
+            shm_handle.close()
 
     if shard_idx_path is not None:
         if seq_lengths:
@@ -565,6 +666,10 @@ def _validate_prepare_args(args: argparse.Namespace) -> None:
         raise ValueError("--max-n-frac must be in [0.0, 1.0]")
     if not (0.0 <= args.max_ref_containment <= 1.0):
         raise ValueError("--max-ref-containment must be in [0.0, 1.0]")
+    if not (0.0 < args.similarity_threshold <= 1.0):
+        raise ValueError("--similarity-threshold must be in (0.0, 1.0]")
+    if args.dedup_scaled < 1 or args.dedup_bloom_mb < 1:
+        raise ValueError("--dedup-scaled and --dedup-bloom-mb must be >= 1")
     if args.threads < 1:
         raise ValueError("--threads must be >= 1")
     if args.check_sample_mb < 1:
@@ -668,6 +773,7 @@ def _check_mem_worker(
         bool,
         Optional[str],
         float,
+        Optional[tuple[int, int, int, Optional[str], float]],
     ]
 ) -> dict[str, int]:
     (
@@ -682,6 +788,7 @@ def _check_mem_worker(
         reverse_complement,
         ref_index_path,
         max_ref_containment,
+        dedup_cfg,
     ) = args_tuple
     lut, _, n_token = _build_lut(vocab, uppercase)
     ref_hashes = None
@@ -690,12 +797,22 @@ def _check_mem_worker(
     if ref_index_path is not None:
         ref_k, ref_scaled, ref_hashes = load_kidx(Path(ref_index_path), mmap_mode=True)
 
+    bf: Optional[BlockedBloomFilter] = None
+    sim_threshold = 0.80
+    if dedup_cfg is not None:
+        dk, dscaled, dmb, load_bf_p, sim_threshold = dedup_cfg
+        if load_bf_p is not None:
+            bf = BlockedBloomFilter.load_metadata_and_words(Path(load_bf_p))
+        else:
+            bf = BlockedBloomFilter.new_mb(dk, dscaled, dmb)
+
     st = {
         "records": 0,
         "chunks_written": 0,
         "chunks_dropped_short": 0,
         "chunks_dropped_n": 0,
         "chunks_dropped_ref": 0,
+        "chunks_dropped_similar": 0,
         "tokens_written": 0,
     }
     for seq in records:
@@ -716,18 +833,36 @@ def _check_mem_worker(
             n_frac = float(np.count_nonzero(tokens == n_token)) / float(len(tokens))
             if n_frac > max_n_frac:
                 st["chunks_dropped_n"] += 1
-            elif ref_hashes is not None and ref_hashes.size > 0 and _is_ref_match(
-                chunk, ref_hashes, ref_k, ref_scaled, max_ref_containment
-            ):
-                st["chunks_dropped_ref"] += 1
             else:
-                tlen = len(tokens) + (1 if append_eod else 0)
-                st["chunks_written"] += 1
-                st["tokens_written"] += tlen
-                if reverse_complement:
-                    _ = lut[_REVCOMP_LUT[chunk_arr[::-1]]]
-                    st["chunks_written"] += 1
-                    st["tokens_written"] += tlen
+                dropped_ref = False
+                ref_extracted_h: Optional[np.ndarray] = None
+                if ref_hashes is not None and ref_hashes.size > 0:
+                    dropped_ref, ref_extracted_h = _is_ref_match(
+                        chunk, ref_hashes, ref_k, ref_scaled, max_ref_containment
+                    )
+                if dropped_ref:
+                    st["chunks_dropped_ref"] += 1
+                else:
+                    dropped_sim = False
+                    if bf is not None:
+                        if ref_extracted_h is not None and bf.k == ref_k and bf.scaled >= ref_scaled:
+                            max_b = np.uint64(U64_MAX // bf.scaled)
+                            cut = int(np.searchsorted(ref_extracted_h, max_b, side="right"))
+                            d_hashes = ref_extracted_h[:cut]
+                        else:
+                            d_hashes = extract_fracminhash_kmers(chunk, bf.k, bf.scaled)
+                        if bf.check_or_insert(d_hashes, sim_threshold):
+                            dropped_sim = True
+                    if dropped_sim:
+                        st["chunks_dropped_similar"] += 1
+                    else:
+                        tlen = len(tokens) + (1 if append_eod else 0)
+                        st["chunks_written"] += 1
+                        st["tokens_written"] += tlen
+                        if reverse_complement:
+                            _ = lut[_REVCOMP_LUT[chunk_arr[::-1]]]
+                            st["chunks_written"] += 1
+                            st["tokens_written"] += tlen
             if end == seq_len:
                 break
             pos += stride
@@ -841,6 +976,7 @@ def _render_check_html(report: dict) -> str:
     fate_parts = [
         ("Kept", qual["chunks_kept_primary"], "#10b981"),
         ("Dropped (Ref)", qual["chunks_dropped_ref"], "#ef4444"),
+        ("Dropped (Similar)", qual["chunks_dropped_similar"], "#ec4899"),
         ("Dropped (High N)", qual["chunks_dropped_n"], "#f59e0b"),
         ("Dropped (Short)", qual["chunks_dropped_short"], "#94a3b8"),
     ]
@@ -964,7 +1100,7 @@ def _render_check_html(report: dict) -> str:
     </div>
     <div class="card" style="margin-bottom:0">
       <h2>4. Sampled Chunk Fate &amp; Contig Structure ({qual["sample_bp"] / 1e6:,.1f} Mbp)</h2>
-      <svg viewBox="0 0 560 118" width="100%">
+      <svg viewBox="0 0 560 142" width="100%">
         <rect x="20" y="22" width="520" height="30" rx="5" fill="#f1f5f9"/>
         {''.join(fate_rects)}
         {''.join(fate_legend)}
@@ -1171,6 +1307,7 @@ def _write_check_csvs(csv_dir: Path, report: dict) -> list[Path]:
         for cat, cnt in [
             ("kept", qual["chunks_kept_primary"]),
             ("dropped_ref", qual["chunks_dropped_ref"]),
+            ("dropped_similar", qual["chunks_dropped_similar"]),
             ("dropped_high_n", qual["chunks_dropped_n"]),
             ("dropped_short", qual["chunks_dropped_short"]),
         ]:
@@ -1376,17 +1513,24 @@ def _run_check_mode(args: argparse.Namespace, paths: list[str]) -> None:
 
     try:
         # Evaluate exact sample quality & drop rates once
+        use_dedup = bool(args.skip_similar_sequences or args.load_dedup_bloom or args.save_dedup_bloom)
+        qual_dedup_cfg = (
+            (rk if args.ref_index is not None else 31, args.dedup_scaled, min(args.dedup_bloom_mb, 64), args.load_dedup_bloom, args.similarity_threshold)
+            if use_dedup
+            else None
+        )
         qual_st = _check_mem_worker((
             sampled_records, effective_chunk_size, stride, effective_min_chunk,
             args.max_n_frac, args.vocab, args.uppercase, append_eod,
             args.reverse_complement, bench_ref_path if use_real_ref_drops else None,
-            args.max_ref_containment,
+            args.max_ref_containment, qual_dedup_cfg,
         ))
         rc_mult = 2 if args.reverse_complement else 1
         kept_primary = qual_st["chunks_written"] // rc_mult
         chunks_evaluated = (
             kept_primary
             + qual_st["chunks_dropped_ref"]
+            + qual_st["chunks_dropped_similar"]
             + qual_st["chunks_dropped_n"]
             + qual_st["chunks_dropped_short"]
         )
@@ -1474,7 +1618,7 @@ def _run_check_mode(args: argparse.Namespace, paths: list[str]) -> None:
                 (
                     part, effective_chunk_size, stride, effective_min_chunk,
                     args.max_n_frac, args.vocab, args.uppercase, append_eod,
-                    args.reverse_complement, ref_p, args.max_ref_containment,
+                    args.reverse_complement, ref_p, args.max_ref_containment, None,
                 )
                 for part in parts if part
             ]
@@ -1596,6 +1740,7 @@ def _run_check_mode(args: argparse.Namespace, paths: list[str]) -> None:
             "chunks_evaluated": chunks_evaluated,
             "chunks_kept_primary": kept_primary,
             "chunks_dropped_ref": qual_st["chunks_dropped_ref"],
+            "chunks_dropped_similar": qual_st["chunks_dropped_similar"],
             "chunks_dropped_n": qual_st["chunks_dropped_n"],
             "chunks_dropped_short": qual_st["chunks_dropped_short"],
             "keep_rate_pct": round(keep_rate * 100.0, 2),
@@ -1638,7 +1783,7 @@ def _run_check_mode(args: argparse.Namespace, paths: list[str]) -> None:
     print(
         f"=== Meta-Evo Inspected Dataset Check ({report['engine']}) ===\n"
         f"  Folder Inventory : {len(paths):,} files ({gz_files:,} gz [{gz_byte_share_pct:.1f}% bytes], {plain_files:,} plain) | Disk: {_fmt_bytes(total_disk_bytes)} -> {est_total_bp / 1e9:,.2f} Gbp ({seq_bp_per_disk_byte:.2f} bp/disk-byte)\n"
-        f"  Contig & Quality : N50={contig_n50_bp:,} bp (median={median_contig_bp:,} bp) | Keep={keep_rate * 100.0:.1f}%, DropRef={qual_st['chunks_dropped_ref']}, DropN={qual_st['chunks_dropped_n']}, DropShort={qual_st['chunks_dropped_short']} | GC={gc_pct:.1f}%, N={n_pct:.3f}%\n"
+        f"  Contig & Quality : N50={contig_n50_bp:,} bp (median={median_contig_bp:,} bp) | Keep={keep_rate * 100.0:.1f}%, DropRef={qual_st['chunks_dropped_ref']}, DropSim={qual_st['chunks_dropped_similar']}, DropN={qual_st['chunks_dropped_n']}, DropShort={qual_st['chunks_dropped_short']} | GC={gc_pct:.1f}%, N={n_pct:.3f}%\n"
         f"  E2E Speed ({args.threads}T)   : No Filter = {eff_no:,.1f} seq MB/s ({disk_in_mb_s_no:,.1f} disk MB/s) | With Filter = {eff_wf:,.1f} seq MB/s ({disk_in_mb_s_wf:,.1f} disk MB/s, {overhead_pct:+.1f}%)\n"
         f"  Dataset-Calibrated ETAs (No Filter -> With Filter):\n"
         f"    * Inspected Folder ({_fmt_bytes(total_disk_bytes)} / {est_total_bp / 1e9:,.2f} Gbp): {_fmt_duration(p_ds['no_filter_sec'])} -> {_fmt_duration(p_ds['with_filter_sec'])} (Est. .bin: {_fmt_bytes(p_ds['est_output_bin_bytes'])})\n"
@@ -1680,7 +1825,38 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     cleanup_on_err: list[Path] = []
     results: list[tuple[int, str, list[int], dict[str, int]]] = []
 
+    use_dedup = bool(args.skip_similar_sequences or args.load_dedup_bloom or args.save_dedup_bloom)
+    dedup_k = 31
+    if args.ref_index is not None:
+        dedup_k, _, _ = load_kidx(Path(args.ref_index), mmap_mode=True)
+
+    shm_master: Optional[SharedMemory] = None
+    local_bloom: Optional[BlockedBloomFilter] = None
+    bloom_spec: Optional[tuple[Optional[str], int, int, int, float]] = None
+
     try:
+        if use_dedup:
+            if args.load_dedup_bloom:
+                loaded_bf = BlockedBloomFilter.load_metadata_and_words(Path(args.load_dedup_bloom))
+                if workers == 1:
+                    local_bloom = loaded_bf
+                    bloom_spec = (None, loaded_bf.k, loaded_bf.scaled, loaded_bf.num_blocks, args.similarity_threshold)
+                else:
+                    shm_master = SharedMemory(create=True, size=loaded_bf.num_blocks * 64)
+                    shm_arr = np.ndarray((loaded_bf.num_blocks, 8), dtype="<u8", buffer=shm_master.buf)
+                    shm_arr[:] = loaded_bf.words
+                    bloom_spec = (shm_master.name, loaded_bf.k, loaded_bf.scaled, loaded_bf.num_blocks, args.similarity_threshold)
+            else:
+                num_blocks = max(1, (max(1, int(args.dedup_bloom_mb)) * 1024 * 1024) // 64)
+                if workers == 1:
+                    local_bloom = BlockedBloomFilter.new_mb(dedup_k, args.dedup_scaled, args.dedup_bloom_mb)
+                    bloom_spec = (None, dedup_k, args.dedup_scaled, num_blocks, args.similarity_threshold)
+                else:
+                    shm_master = SharedMemory(create=True, size=num_blocks * 64)
+                    shm_arr = np.ndarray((num_blocks, 8), dtype="<u8", buffer=shm_master.buf)
+                    shm_arr.fill(0)
+                    bloom_spec = (shm_master.name, dedup_k, args.dedup_scaled, num_blocks, args.similarity_threshold)
+
         if keep_shards:
             shard_specs = [
                 (wid, f"{out_prefix}_shard{wid:04d}.bin", f"{out_prefix}_shard{wid:04d}.idx")
@@ -1704,6 +1880,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                 wid, shards[0], bp, ip, effective_chunk_size, stride, effective_min_chunk,
                 args.max_n_frac, args.vocab, args.uppercase, append_eod,
                 args.reverse_complement, args.ref_index, args.max_ref_containment,
+                bloom_spec=bloom_spec, local_bloom=local_bloom,
             )
             results.append(res)
         else:
@@ -1714,6 +1891,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                         wid, shards[wid], bp, ip, effective_chunk_size, stride, effective_min_chunk,
                         args.max_n_frac, args.vocab, args.uppercase, append_eod,
                         args.reverse_complement, args.ref_index, args.max_ref_containment,
+                        bloom_spec, None,
                     )
                     for wid, bp, ip in shard_specs
                 ]
@@ -1762,10 +1940,22 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                     raise
             write_megatron_idx(idx_path, all_lengths)
             out_desc = f"{bin_path} & {idx_path}"
+
+        if args.save_dedup_bloom and bloom_spec is not None:
+            _, bk, bsc, bblocks, _ = bloom_spec
+            if local_bloom is not None:
+                local_bloom.save(Path(args.save_dedup_bloom))
+            elif shm_master is not None:
+                shm_words = np.ndarray((bblocks, 8), dtype="<u8", buffer=shm_master.buf)
+                BlockedBloomFilter(bk, bsc, bblocks, shm_words).save(Path(args.save_dedup_bloom))
     except Exception:
         for cp in cleanup_on_err:
             cp.unlink(missing_ok=True)
         raise
+    finally:
+        if shm_master is not None:
+            shm_master.close()
+            shm_master.unlink()
 
     dt = time.time() - t0
     mb_s = (total_stats.get("tokens_written", 0) / (1024 * 1024)) / max(dt, 1e-6)
@@ -1783,6 +1973,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
         f"chunks={total_stats.get('chunks_written', 0):,}, "
         f"tokens={total_stats.get('tokens_written', 0):,}, "
         f"dropped_ref={total_stats.get('chunks_dropped_ref', 0):,}, "
+        f"dropped_similar={total_stats.get('chunks_dropped_similar', 0):,}, "
         f"dropped_n={total_stats.get('chunks_dropped_n', 0):,}, "
         f"dropped_short={total_stats.get('chunks_dropped_short', 0):,}"
     )
@@ -1878,6 +2069,12 @@ def main() -> None:
     p_prep.add_argument("--reverse-complement", action="store_true", help="Also emit reverse complement for each kept chunk")
     p_prep.add_argument("--ref-index", type=str, default=None, help="Optional .kidx reference index for filtering")
     p_prep.add_argument("--max-ref-containment", type=float, default=0.20, help="Drop chunk if ref containment >= this")
+    p_prep.add_argument("--skip-similar-sequences", action="store_true", help="Enable streaming Bloom-filter sequence dereplication")
+    p_prep.add_argument("--similarity-threshold", type=float, default=0.80, help="Skip chunk if Bloom containment >= this (default: 0.80 ~ 99.3%% ANI)")
+    p_prep.add_argument("--dedup-scaled", type=int, default=250, help="FracMinHash scale factor for dereplication (default: 250)")
+    p_prep.add_argument("--dedup-bloom-mb", type=int, default=2048, help="Bloom filter memory size in MiB (default: 2048)")
+    p_prep.add_argument("--load-dedup-bloom", type=str, default=None, help="Load prior-wave Bloom filter (.bf) before streaming")
+    p_prep.add_argument("--save-dedup-bloom", type=str, default=None, help="Save updated Bloom filter (.bf) after streaming")
     p_prep.add_argument("--keep-shards", action="store_true", help="Write per-worker .bin/.idx shards without merging (saves 2x disk/IO)")
     p_prep.add_argument("--stats-json", type=str, default=None, help="Optional path to write JSON preprocessing stats")
     p_prep.add_argument("--threads", type=int, default=os.cpu_count() or 4)

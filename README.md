@@ -14,6 +14,7 @@ Mykra/
 ├── docs/
 │   ├── HANDOFF_SINGLE_A100.md     # Team handoff guide for local single-A100 cluster & speed benchmarks
 │   ├── DATA_FILTERING.md          # Step-by-step filtering specification, equations & Methods text
+│   ├── SEQUENCE_DEREPLICATION.md  # Visual guide to --skip-similar-sequences (SVG pipeline & ANI curves)
 │   ├── ROADMAP.md                 # End-to-end operational roadmap (Phases 1-7, Go/No-Go gates & budgets)
 │   └── JSC_PROPOSAL_TECH.md       # Technical JUWELS Booster proposal (Mykra-3B, Configurations A & B)
 ├── eval/
@@ -168,7 +169,7 @@ Validate any output shard with:
 
 ## Data Filtering & Quality Control Methodology
 
-*(Full standalone specification with Mermaid pipeline diagram and Methods text: [docs/DATA_FILTERING.md](docs/DATA_FILTERING.md).)*
+*(Full standalone specifications: [docs/DATA_FILTERING.md](docs/DATA_FILTERING.md) for reference exclusion and [docs/SEQUENCE_DEREPLICATION.md](docs/SEQUENCE_DEREPLICATION.md) with visual diagrams for `--skip-similar-sequences` streaming dereplication.)*
 
 ### 1. What Dataset Is Filtered Out (and What Is Kept)
 

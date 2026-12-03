@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="100%" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <rect width="920" height="390" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <text x="26" y="34" font-size="17.5" font-weight="700" fill="#0f172a">How to Interpret --similarity-threshold (k = 31) &amp; Choose Bloom RAM</text>
+  <text x="26" y="54" font-size="12.5" fill="#475569">Left: FracMinHash 31-mer containment C ~ ANI^31 maps directly to nucleotide identity  |  Right: Recommended --dedup-bloom-mb</text>
+
+  <!-- Left Panel: ANI vs Similarity Threshold Curve -->
+  <rect x="24" y="72" width="510" height="296" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="279" y="96" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1e293b">31-mer Containment Threshold (tau) vs. Nucleotide Identity (ANI)</text>
+
+  <!-- Axes: x from 0.05..1.00 -> x_px = 80 + tau * 410; y ANI from 90%..100% -> y_px = 315 - (ANI - 90) * 19.5 -->
+  <line x1="80" y1="315" x2="505" y2="315" stroke="#94a3b8" stroke-width="1.5"/>
+  <line x1="80" y1="115" x2="80" y2="315" stroke="#94a3b8" stroke-width="1.5"/>
+
+  <!-- Horizontal grid lines for ANI 92%, 95%, 98%, 99%, 100% -->
+  <line x1="80" y1="276" x2="500" y2="276" stroke="#e2e8f0" stroke-dasharray="4,3"/>
+  <text x="72" y="280" text-anchor="end" font-size="11" fill="#64748b">92%</text>
+
+  <line x1="80" y1="217.5" x2="500" y2="217.5" stroke="#fde68a" stroke-width="1.5" stroke-dasharray="5,3"/>
+  <text x="72" y="221.5" text-anchor="end" font-size="11" font-weight="600" fill="#b45309">95%</text>
+
+  <line x1="80" y1="159" x2="500" y2="159" stroke="#e2e8f0" stroke-dasharray="4,3"/>
+  <text x="72" y="163" text-anchor="end" font-size="11" fill="#64748b">98%</text>
+
+  <line x1="80" y1="139.5" x2="500" y2="139.5" stroke="#fbcfe8" stroke-width="1.5" stroke-dasharray="5,3"/>
+  <text x="72" y="143.5" text-anchor="end" font-size="11" font-weight="600" fill="#be185d">99%</text>
+
+  <line x1="80" y1="120" x2="500" y2="120" stroke="#e2e8f0" stroke-dasharray="4,3"/>
+  <text x="72" y="124" text-anchor="end" font-size="11" fill="#64748b">100%</text>
+
+  <!-- X-axis ticks: 0.05, 0.20, 0.50, 0.80, 1.00 -->
+  <text x="100.5" y="333" text-anchor="middle" font-size="11" fill="#475569">0.05</text>
+  <text x="162"   y="333" text-anchor="middle" font-size="11" fill="#b45309" font-weight="600">0.20</text>
+  <text x="285"   y="333" text-anchor="middle" font-size="11" fill="#475569">0.50</text>
+  <text x="408"   y="333" text-anchor="middle" font-size="11" fill="#be185d" font-weight="700">0.80</text>
+  <text x="490"   y="333" text-anchor="middle" font-size="11" fill="#475569">1.00</text>
+  <text x="290"   y="354" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">--similarity-threshold (31-mer FracMinHash containment)</text>
+
+  <!-- Curve ANI = 100 * tau^(1/31) -->
+  <!-- Points:
+       tau=0.05 -> ANI=90.79% -> (100.5, 299.6)
+       tau=0.10 -> ANI=92.84% -> (121.0, 259.6)
+       tau=0.20 -> ANI=94.94% -> (162.0, 218.7)
+       tau=0.35 -> ANI=96.67% -> (223.5, 184.9)
+       tau=0.50 -> ANI=97.79% -> (285.0, 163.1)
+       tau=0.65 -> ANI=98.62% -> (346.5, 146.9)
+       tau=0.80 -> ANI=99.28% -> (408.0, 134.0)
+       tau=0.90 -> ANI=99.66% -> (449.0, 126.6)
+       tau=1.00 -> ANI=100.0% -> (490.0, 120.0)
+  -->
+  <polyline fill="none" stroke="#2563eb" stroke-width="3"
+    points="100.5,299.6 121.0,259.6 162.0,218.7 223.5,184.9 285.0,163.1 346.5,146.9 408.0,134.0 449.0,126.6 490.0,120.0"/>
+
+  <!-- Annotated Landmark Dots -->
+  <!-- Species boundary: tau=0.20 (~95.0% ANI) -->
+  <circle cx="162.0" cy="218.7" r="5.5" fill="#d97706" stroke="#fff" stroke-width="1.5"/>
+  <rect x="172" y="210" width="152" height="34" rx="5" fill="#fffbeb" stroke="#f59e0b"/>
+  <text x="179" y="224" font-size="10.5" font-weight="700" fill="#b45309">tau = 0.20 (~95.0% ANI)</text>
+  <text x="179" y="238" font-size="10" fill="#92400e">Species-level collapse</text>
+
+  <!-- Subspecies: tau=0.50 (~97.8% ANI) -->
+  <circle cx="285.0" cy="163.1" r="5" fill="#2563eb" stroke="#fff" stroke-width="1.5"/>
+  <text x="285" y="182" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1d4ed8">0.50 (~97.8% ANI)</text>
+
+  <!-- Default: tau=0.80 (~99.3% ANI) -->
+  <circle cx="408.0" cy="134.0" r="6.5" fill="#db2777" stroke="#fff" stroke-width="2"/>
+  <rect x="292" y="99" width="204" height="30" rx="5" fill="#fdf2f8" stroke="#ec4899" stroke-width="1.4"/>
+  <text x="394" y="113" text-anchor="middle" font-size="10.5" font-weight="700" fill="#9d174d">Default: tau = 0.80 (~99.3% ANI)</text>
+  <text x="394" y="125" text-anchor="middle" font-size="9.8" fill="#be185d">Drops clonal isolates &amp; DB overlaps</text>
+
+  <!-- Right Panel: Bloom RAM Sizing Guide -->
+  <rect x="550" y="72" width="346" height="296" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="723" y="96" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1e293b">Bloom Filter RAM Guide (scaled = 250)</text>
+  <text x="723" y="114" text-anchor="middle" font-size="11" fill="#64748b">~12 bits per unique kept hash (&lt; 0.3% false-positive rate)</text>
+
+  <!-- Bar 1: Local test -->
+  <text x="568" y="146" font-size="11.5" font-weight="700" fill="#334155">Local / Smoke Test (&lt;= 350 Gbp unique)</text>
+  <rect x="568" y="153" width="60" height="24" rx="4" fill="#38bdf8"/>
+  <text x="636" y="169" font-size="11.5" font-weight="700" fill="#0369a1">2,048 MB (2 GiB — Default)</text>
+
+  <!-- Bar 2: Config A (29.6 Tbp raw -> ~4 Tbp unique) -->
+  <text x="568" y="206" font-size="11.5" font-weight="700" fill="#334155">Config A: Base + SPIRE v1 (29.6 Tbp raw)</text>
+  <rect x="568" y="213" width="150" height="24" rx="4" fill="#6366f1"/>
+  <text x="726" y="229" font-size="11.5" font-weight="700" fill="#4338ca">24,576 MB (24 GiB)</text>
+  <text x="568" y="251" font-size="10.5" fill="#64748b">Covers ~4-5 Tbp unique sequence (&lt;5% of 512 GB node RAM)</text>
+
+  <!-- Bar 3: Config B (93.6 Tbp raw -> ~10-12 Tbp unique) -->
+  <text x="568" y="284" font-size="11.5" font-weight="700" fill="#334155">Config B: Base + SPIRE v2 (93.6 Tbp raw)</text>
+  <rect x="568" y="291" width="245" height="24" rx="4" fill="#8b5cf6"/>
+  <text x="820" y="307" font-size="11.5" font-weight="700" fill="#6d28d9">65,536 MB</text>
+  <text x="568" y="330" font-size="10.5" fill="#64748b">64 GiB covers ~11-14 Tbp unique sequence in 1 pass</text>
+  <text x="568" y="348" font-size="10.5" fill="#059669" font-weight="600">Runtime overhead: only ~5-10% (reuses Ref k-mer hashes)</text>
+</svg>

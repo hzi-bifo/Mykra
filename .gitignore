@@ -10,6 +10,7 @@ __pycache__/
 *.bin
 *.idx
 *.kidx
+*.bf
 *_megatron_data_paths.txt
 *_check_report.html
 *_check_report.md

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::{
     build_lut, extract_fracminhash_kmers, is_ws, load_kidx, revcomp_ascii_byte, splitmix64,
-    stream_fasta, SortedKidx, WorkerStats,
+    stream_fasta, AtomicBloomFilter, SortedKidx, WorkerStats,
 };
 
 const FILE_SIZE_BUCKETS: &[(&str, u64, u64)] = &[
@@ -36,6 +36,11 @@ pub struct CheckConfig<'a> {
     pub reverse_complement: bool,
     pub ref_index: Option<&'a Path>,
     pub max_ref_containment: f64,
+    pub skip_similar: bool,
+    pub similarity_threshold: f64,
+    pub dedup_scaled: u64,
+    pub dedup_bloom_mb: usize,
+    pub load_dedup_bloom: Option<&'a Path>,
     pub keep_shards: bool,
     pub stats_json: Option<&'a Path>,
     pub threads: usize,
@@ -338,6 +343,8 @@ fn eval_records_slice(
     reverse_complement: bool,
     ref_idx: Option<&SortedKidx>,
     max_ref_containment: f64,
+    bloom_opt: Option<&AtomicBloomFilter>,
+    similarity_threshold: f64,
 ) -> WorkerStats {
     let mut st = WorkerStats::default();
     let mut token_buf: Vec<u8> = Vec::with_capacity(chunk_size + 1);
@@ -347,6 +354,7 @@ fn eval_records_slice(
         Vec::new()
     };
     let mut kmer_buf: Vec<u64> = Vec::new();
+    let mut dedup_buf: Vec<u64> = Vec::new();
 
     for seq in records {
         st.records += 1;
@@ -377,6 +385,7 @@ fn eval_records_slice(
                 st.chunks_dropped_n += 1;
             } else {
                 let mut dropped_ref = false;
+                let mut ref_extracted: Option<(usize, u64)> = None;
                 if let Some(ridx) = ref_idx {
                     if !ridx.is_empty() {
                         extract_fracminhash_kmers(chunk, ridx.k, ridx.scaled, &mut kmer_buf);
@@ -388,28 +397,52 @@ fn eval_records_slice(
                                 dropped_ref = true;
                             }
                         }
+                        ref_extracted = Some((ridx.k, ridx.scaled));
                     }
                 }
                 if dropped_ref {
                     st.chunks_dropped_ref += 1;
                 } else {
-                    if append_eod {
-                        token_buf.push(eod_token);
+                    let mut dropped_sim = false;
+                    if let Some(bf) = bloom_opt {
+                        let d_slice: &[u64] = match ref_extracted {
+                            Some((rk, rsc)) if rk == bf.k && bf.scaled >= rsc => {
+                                let max_b = u64::MAX / bf.scaled;
+                                let cut = kmer_buf.partition_point(|&h| h <= max_b);
+                                &kmer_buf[..cut]
+                            }
+                            _ => {
+                                extract_fracminhash_kmers(chunk, bf.k, bf.scaled, &mut dedup_buf);
+                                dedup_buf.sort_unstable();
+                                dedup_buf.dedup();
+                                &dedup_buf
+                            }
+                        };
+                        if bf.check_or_insert_slice(d_slice, similarity_threshold) {
+                            dropped_sim = true;
+                        }
                     }
-                    std::hint::black_box(&token_buf);
-                    st.chunks_written += 1;
-                    st.tokens_written += token_buf.len() as u64;
-                    if reverse_complement {
-                        rc_buf.clear();
-                        for &b in chunk.iter().rev() {
-                            rc_buf.push(lut[revcomp_ascii_byte(b) as usize]);
-                        }
+                    if dropped_sim {
+                        st.chunks_dropped_similar += 1;
+                    } else {
                         if append_eod {
-                            rc_buf.push(eod_token);
+                            token_buf.push(eod_token);
                         }
-                        std::hint::black_box(&rc_buf);
+                        std::hint::black_box(&token_buf);
                         st.chunks_written += 1;
-                        st.tokens_written += rc_buf.len() as u64;
+                        st.tokens_written += token_buf.len() as u64;
+                        if reverse_complement {
+                            rc_buf.clear();
+                            for &b in chunk.iter().rev() {
+                                rc_buf.push(lut[revcomp_ascii_byte(b) as usize]);
+                            }
+                            if append_eod {
+                                rc_buf.push(eod_token);
+                            }
+                            std::hint::black_box(&rc_buf);
+                            st.chunks_written += 1;
+                            st.tokens_written += rc_buf.len() as u64;
+                        }
                     }
                 }
             }
@@ -620,6 +653,14 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
     };
 
     let (lut, eod_token, n_token) = build_lut(cfg.vocab, cfg.uppercase)?;
+    let qual_bloom: Option<AtomicBloomFilter> = if let Some(lp) = cfg.load_dedup_bloom {
+        Some(AtomicBloomFilter::load(lp)?)
+    } else if cfg.skip_similar {
+        // Use a modest 64 MiB cap for the bounded sample quality check unless smaller requested
+        Some(AtomicBloomFilter::new_mb(bench_ref.k, cfg.dedup_scaled, cfg.dedup_bloom_mb.min(64)))
+    } else {
+        None
+    };
     let qual_st = eval_records_slice(
         &sampled_records,
         cfg.effective_chunk_size,
@@ -633,12 +674,17 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
         cfg.reverse_complement,
         if use_real_ref_drops { Some(&bench_ref) } else { None },
         cfg.max_ref_containment,
+        qual_bloom.as_ref(),
+        cfg.similarity_threshold,
     );
 
     let rc_mult = if cfg.reverse_complement { 2u64 } else { 1u64 };
     let kept_primary = qual_st.chunks_written / rc_mult;
-    let chunks_evaluated =
-        kept_primary + qual_st.chunks_dropped_ref + qual_st.chunks_dropped_n + qual_st.chunks_dropped_short;
+    let chunks_evaluated = kept_primary
+        + qual_st.chunks_dropped_ref
+        + qual_st.chunks_dropped_similar
+        + qual_st.chunks_dropped_n
+        + qual_st.chunks_dropped_short;
     let keep_rate = if chunks_evaluated > 0 {
         (kept_primary as f64) / (chunks_evaluated as f64)
     } else {
@@ -831,6 +877,8 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
                         rc,
                         r_clone.as_deref(),
                         mrc,
+                        None,
+                        1.0,
                     )
                 }));
             }
@@ -968,6 +1016,7 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
         chunks_evaluated,
         kept_primary,
         qual_st.chunks_dropped_ref,
+        qual_st.chunks_dropped_similar,
         qual_st.chunks_dropped_n,
         qual_st.chunks_dropped_short,
         &ref_mode_label,
@@ -1000,6 +1049,7 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
         chunks_evaluated,
         kept_primary,
         qual_st.chunks_dropped_ref,
+        qual_st.chunks_dropped_similar,
         qual_st.chunks_dropped_n,
         qual_st.chunks_dropped_short,
         keep_rate * 100.0,
@@ -1061,6 +1111,7 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
         chunks_evaluated,
         kept_primary,
         qual_st.chunks_dropped_ref,
+        qual_st.chunks_dropped_similar,
         qual_st.chunks_dropped_n,
         qual_st.chunks_dropped_short,
         keep_rate * 100.0,
@@ -1106,7 +1157,7 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
     println!(
         "=== Meta-Evo Inspected Dataset Check (Rust Native Multi-Thread) ===\n  \
          Folder Inventory : {} files ({} gz [{:.1}% bytes], {} plain) | Disk: {} -> {:.2} Gbp ({:.2} bp/disk-byte)\n  \
-         Contig & Quality : N50={} bp (median={} bp) | Keep={:.1}%, DropRef={}, DropN={}, DropShort={} | GC={:.1}%, N={:.3}%\n  \
+         Contig & Quality : N50={} bp (median={} bp) | Keep={:.1}%, DropRef={}, DropSim={}, DropN={}, DropShort={} | GC={:.1}%, N={:.3}%\n  \
          E2E Speed ({}T)   : No Filter = {:.1} seq MB/s ({:.1} disk MB/s) | With Filter = {:.1} seq MB/s ({:.1} disk MB/s, {:+.1}%)\n  \
          Dataset-Calibrated ETAs (No Filter -> With Filter):\n    \
            * Inspected Folder ({} / {:.2} Gbp): {} -> {} (Est. .bin: {})\n    \
@@ -1128,6 +1179,7 @@ pub fn run_check_mode(cfg: &CheckConfig, paths: &[PathBuf]) -> io::Result<()> {
         median_contig_bp,
         keep_rate * 100.0,
         qual_st.chunks_dropped_ref,
+        qual_st.chunks_dropped_similar,
         qual_st.chunks_dropped_n,
         qual_st.chunks_dropped_short,
         gc_pct,
@@ -1183,6 +1235,7 @@ fn write_check_csvs(
     chunks_evaluated: u64,
     kept_primary: u64,
     dropped_ref: u64,
+    dropped_similar: u64,
     dropped_n: u64,
     dropped_short: u64,
     ref_mode_label: &str,
@@ -1290,6 +1343,7 @@ fn write_check_csvs(
     for (cat, cnt) in [
         ("kept", kept_primary),
         ("dropped_ref", dropped_ref),
+        ("dropped_similar", dropped_similar),
         ("dropped_high_n", dropped_n),
         ("dropped_short", dropped_short),
     ] {
@@ -1380,6 +1434,7 @@ fn render_html(
     chunks_evaluated: u64,
     kept_primary: u64,
     dropped_ref: u64,
+    dropped_similar: u64,
     dropped_n: u64,
     dropped_short: u64,
     keep_rate_pct: f64,
@@ -1481,6 +1536,7 @@ fn render_html(
     let fate_parts = [
         ("Kept", kept_primary, "#10b981"),
         ("Dropped (Ref)", dropped_ref, "#ef4444"),
+        ("Dropped (Similar)", dropped_similar, "#ec4899"),
         ("Dropped (High N)", dropped_n, "#f59e0b"),
         ("Dropped (Short)", dropped_short, "#94a3b8"),
     ];
@@ -1594,7 +1650,7 @@ fn render_html(
              </svg>\
            </div>\n\
            <div class=\"card\" style=\"margin-bottom:0\"><h2>4. Sampled Chunk Fate &amp; Contig Structure ({:.1} Mbp)</h2>\
-             <svg viewBox=\"0 0 560 118\" width=\"100%\"><rect x=\"20\" y=\"22\" width=\"520\" height=\"30\" rx=\"5\" fill=\"#f1f5f9\"/>{}{}</svg>\
+             <svg viewBox=\"0 0 560 142\" width=\"100%\"><rect x=\"20\" y=\"22\" width=\"520\" height=\"30\" rx=\"5\" fill=\"#f1f5f9\"/>{}{}</svg>\
              <div style=\"font-size:12.5px;color:#475569;margin-top:4px;\">Contig N50: <strong>{} bp</strong> (median {} bp, max {} bp) &bull; GC: <strong>{:.2}%</strong> &bull; N: <strong>{:.3}%</strong></div>\
            </div>\n\
          </div>\n\
@@ -1787,6 +1843,7 @@ fn render_json(
     chunks_evaluated: u64,
     kept_primary: u64,
     dropped_ref: u64,
+    dropped_similar: u64,
     dropped_n: u64,
     dropped_short: u64,
     keep_rate_pct: f64,
@@ -1864,7 +1921,7 @@ fn render_json(
          \"sample_quality\": {{\n    \"sample_records\": {},\n    \"sample_bp\": {},\n    \
          \"min_contig_bp\": {},\n    \"median_contig_bp\": {},\n    \"contig_n50_bp\": {},\n    \"max_contig_bp\": {},\n    \
          \"gc_pct\": {:.3},\n    \"n_pct\": {:.4},\n    \"chunks_evaluated\": {},\n    \
-         \"chunks_kept_primary\": {},\n    \"chunks_dropped_ref\": {},\n    \"chunks_dropped_n\": {},\n    \
+         \"chunks_kept_primary\": {},\n    \"chunks_dropped_ref\": {},\n    \"chunks_dropped_similar\": {},\n    \"chunks_dropped_n\": {},\n    \
          \"chunks_dropped_short\": {},\n    \"keep_rate_pct\": {:.2}\n  }},\n  \
          \"throughput\": {{\n    \"threads\": {},\n    \"ref_filter_mode\": \"{}\",\n    \
          \"mb_s_no_filter\": {:.2},\n    \"mb_s_with_filter\": {:.2},\n    \
@@ -1907,6 +1964,7 @@ fn render_json(
         chunks_evaluated,
         kept_primary,
         dropped_ref,
+        dropped_similar,
         dropped_n,
         dropped_short,
         keep_rate_pct,

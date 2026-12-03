@@ -337,8 +337,109 @@ def test_check_mode_reports() -> None:
         print("PASS [9]: Folder-inspected --check mode (5 SVG charts, N50, E2E benchmark, and 6 CSV tables) verified.")
 
 
+def test_skip_similar_sequences_and_multiwave_bloom_parity() -> None:
+    rng = random.Random(202612)
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+
+        # Build a small reference index to also test zero-cost hash-slice reuse (dedup_scaled >= ref_scaled)
+        ref_seq = rand_dna(rng, 20_000)
+        ref_fa = d / "ref.fa"
+        ref_fa.write_text(f">ref\n{ref_seq}\n")
+        kidx = d / "ref.kidx"
+        subprocess.run([str(RUST_BIN), "build-ref", "--input", str(ref_fa), "--output", str(kidx), "--scaled", "10"], check=True)
+
+        # Wave 1: 2 unique bacterial contigs + 1 clonal duplicate (~99.7% ANI) + 1 reverse-complement duplicate + 1 ref hit
+        bact_a = rand_dna(rng, 16_384)
+        bact_b = rand_dna(rng, 16_384)
+        bact_a_clone = mutate_dna(rng, bact_a, 0.002)  # ~99.8% ANI -> ~94% shared 31-mers >= 0.80
+        rc_map = str.maketrans("ACGTacgt", "TGCAtgca")
+        bact_b_rc_clone = bact_b[::-1].translate(rc_map)
+
+        wave1_fa = d / "wave1.fa"
+        wave1_fa.write_text(
+            f">bact_a_rep1\n{bact_a}\n"
+            f">bact_b_rep1\n{bact_b}\n"
+            f">bact_a_clone\n{bact_a_clone}\n"
+            f">bact_b_rc_clone\n{bact_b_rc_clone}\n"
+            f">ref_contam\n{ref_seq[:16_384]}\n"
+        )
+
+        out_r1, out_p1 = d / "w1_r", d / "w1_p"
+        bf_r1, bf_p1 = d / "w1_r.bf", d / "w1_p.bf"
+        st_r1, st_p1 = d / "w1_r.json", d / "w1_p.json"
+        w1_common = [
+            "prepare",
+            "--input", str(wave1_fa),
+            "--chunk-size", "8192",
+            "--exact-chunk-tokens",
+            "--ref-index", str(kidx),
+            "--max-ref-containment", "0.05",
+            "--skip-similar-sequences",
+            "--similarity-threshold", "0.80",
+            "--dedup-scaled", "50",
+            "--dedup-bloom-mb", "1",
+            "--threads", "1",
+        ]
+        subprocess.run([str(RUST_BIN), *w1_common, "--output-prefix", str(out_r1), "--save-dedup-bloom", str(bf_r1), "--stats-json", str(st_r1)], check=True)
+        subprocess.run([sys.executable, str(PY_BIN), *w1_common, "--output-prefix", str(out_p1), "--save-dedup-bloom", str(bf_p1), "--stats-json", str(st_p1)], check=True)
+
+        assert Path(f"{out_r1}.bin").read_bytes() == Path(f"{out_p1}.bin").read_bytes(), "Wave 1 .bin mismatch!"
+        assert Path(f"{out_r1}.idx").read_bytes() == Path(f"{out_p1}.idx").read_bytes(), "Wave 1 .idx mismatch!"
+        assert bf_r1.read_bytes() == bf_p1.read_bytes(), "Saved .bf Bloom filter bytes differ between Rust and Python!"
+
+        sr1 = json.loads(st_r1.read_text())
+        sp1 = json.loads(st_p1.read_text())
+        for k in ("chunks_written", "chunks_dropped_ref", "chunks_dropped_similar", "tokens_written"):
+            assert sr1[k] == sp1[k], f"Mismatch on {k}: {sr1[k]} vs {sp1[k]}"
+        # 2 unique 16384-bp contigs -> 4 chunks written; 2 duplicate contigs -> 4 chunks_dropped_similar; 1 ref -> 2 chunks_dropped_ref
+        assert sr1["chunks_written"] == 4, sr1
+        assert sr1["chunks_dropped_similar"] == 4, sr1
+        assert sr1["chunks_dropped_ref"] == 2, sr1
+
+        # Wave 2: Load Rust's .bf into Python AND Python's .bf into Rust (cross-engine compatibility!)
+        bact_c_novel = rand_dna(rng, 16_384)
+        wave2_fa = d / "wave2.fa"
+        wave2_fa.write_text(f">already_in_wave1\n{bact_a}\n>novel_in_wave2\n{bact_c_novel}\n")
+
+        out_r2, out_p2 = d / "w2_r", d / "w2_p"
+        st_r2, st_p2 = d / "w2_r.json", d / "w2_p.json"
+        w2_common = [
+            "prepare",
+            "--input", str(wave2_fa),
+            "--chunk-size", "8192",
+            "--exact-chunk-tokens",
+            "--similarity-threshold", "0.80",
+            "--threads", "2",
+        ]
+        subprocess.run([str(RUST_BIN), *w2_common, "--load-dedup-bloom", str(bf_p1), "--output-prefix", str(out_r2), "--stats-json", str(st_r2)], check=True)
+        subprocess.run([sys.executable, str(PY_BIN), *w2_common, "--load-dedup-bloom", str(bf_r1), "--output-prefix", str(out_p2), "--stats-json", str(st_p2)], check=True)
+
+        sr2 = json.loads(st_r2.read_text())
+        sp2 = json.loads(st_p2.read_text())
+        assert sr2["chunks_dropped_similar"] == 2 and sp2["chunks_dropped_similar"] == 2
+        assert sr2["chunks_written"] == 2 and sp2["chunks_written"] == 2
+
+        # Also verify `--check --skip-similar-sequences` parity on wave1_fa
+        chk_r, chk_p = d / "chk_sim_r", d / "chk_sim_p"
+        chk_args = [
+            "prepare", "--input", str(wave1_fa), "--check", "--check-sample-mb", "2",
+            "--chunk-size", "8192", "--exact-chunk-tokens", "--ref-index", str(kidx),
+            "--max-ref-containment", "0.05", "--skip-similar-sequences",
+            "--dedup-scaled", "50", "--dedup-bloom-mb", "1", "--threads", "2",
+        ]
+        subprocess.run([str(RUST_BIN), *chk_args, "--output-prefix", str(chk_r)], check=True)
+        subprocess.run([sys.executable, str(PY_BIN), *chk_args, "--output-prefix", str(chk_p)], check=True)
+        jr = json.loads(Path(f"{chk_r}_check_report.json").read_text())
+        jp = json.loads(Path(f"{chk_p}_check_report.json").read_text())
+        assert jr["sample_quality"] == jp["sample_quality"]
+        assert jr["sample_quality"]["chunks_dropped_similar"] == 4
+        print("PASS [10]: --skip-similar-sequences (fwd+RC clones, .bf multi-wave cross-engine save/load, and --check) bit-for-bit identical.")
+
+
 if __name__ == "__main__":
     test_windowed_kidx_merge_and_core_parity()
     test_security_and_error_regressions()
     test_check_mode_reports()
+    test_skip_similar_sequences_and_multiwave_bloom_parity()
     print("\nALL TESTS PASSED!")

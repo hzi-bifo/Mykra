@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
@@ -16,6 +17,9 @@ const MAX_CHUNK_SIZE: usize = (i32::MAX as usize) - 1;
 
 const KIDX_MAGIC: &[u8; 8] = b"MEKIDX01";
 const KIDX_HEADER_BYTES: u64 = 25;
+
+const BLOOM_MAGIC: &[u8; 8] = b"MYKRABF1";
+const BLOOM_HEADER_BYTES: u64 = 25;
 
 const FASTA_EXTS: &[&str] = &[
     ".fa", ".fna", ".fasta",
@@ -62,6 +66,161 @@ impl SortedKidx {
         let start = self.offsets[bucket];
         let end = self.offsets[bucket + 1];
         self.hashes[start..end].binary_search(&h).is_ok()
+    }
+}
+
+/// Lock-free 64-byte cache-line blocked Bloom filter (`8 x AtomicU64 = 512 bits` per block)
+/// for streaming online sequence dereplication (`--skip-similar-sequences`).
+pub(crate) struct AtomicBloomFilter {
+    pub(crate) k: usize,
+    pub(crate) scaled: u64,
+    pub(crate) num_blocks: usize,
+    words: Vec<AtomicU64>,
+}
+
+impl AtomicBloomFilter {
+    pub(crate) fn new_mb(k: usize, scaled: u64, size_mb: usize) -> Self {
+        let bytes = size_mb.max(1).saturating_mul(1024 * 1024);
+        let num_blocks = (bytes / 64).max(1);
+        let num_words = num_blocks * 8;
+        let mut words = Vec::with_capacity(num_words);
+        words.resize_with(num_words, || AtomicU64::new(0));
+        Self {
+            k,
+            scaled,
+            num_blocks,
+            words,
+        }
+    }
+
+    #[inline(always)]
+    fn probe_coords(h: u64, num_blocks: usize) -> (usize, [u64; 8]) {
+        let m1 = splitmix64(h ^ 0xD6E8_FEB8_6659_FD93);
+        let m2 = splitmix64(m1);
+        let base = ((m1 % (num_blocks as u64)) as usize) * 8;
+        let masks = [
+            1u64 << (m2 & 63),
+            1u64 << ((m2 >> 6) & 63),
+            1u64 << ((m2 >> 12) & 63),
+            1u64 << ((m2 >> 18) & 63),
+            1u64 << ((m2 >> 24) & 63),
+            1u64 << ((m2 >> 30) & 63),
+            1u64 << ((m2 >> 36) & 63),
+            1u64 << ((m2 >> 42) & 63),
+        ];
+        (base, masks)
+    }
+
+    #[inline(always)]
+    pub(crate) fn contains(&self, h: u64) -> bool {
+        let (base, masks) = Self::probe_coords(h, self.num_blocks);
+        for j in 0..8 {
+            if (self.words[base + j].load(Ordering::Relaxed) & masks[j]) == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline(always)]
+    pub(crate) fn insert(&self, h: u64) {
+        let (base, masks) = Self::probe_coords(h, self.num_blocks);
+        for j in 0..8 {
+            self.words[base + j].fetch_or(masks[j], Ordering::Relaxed);
+        }
+    }
+
+    /// Returns `true` if `hashes` has FracMinHash containment >= `threshold` in the Bloom filter
+    /// (meaning the chunk is redundant and should be skipped). Otherwise inserts `hashes` and returns `false`.
+    #[inline]
+    pub(crate) fn check_or_insert_slice(&self, hashes: &[u64], threshold: f64) -> bool {
+        if hashes.is_empty() {
+            return false;
+        }
+        let hits = hashes.iter().filter(|&&h| self.contains(h)).count();
+        if hits > 0 && ((hits as f64) / (hashes.len() as f64)) >= threshold {
+            return true;
+        }
+        for &h in hashes {
+            self.insert(h);
+        }
+        false
+    }
+
+    pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let mut w = BufWriter::with_capacity(8 << 20, File::create(path)?);
+        w.write_all(BLOOM_MAGIC)?;
+        w.write_all(&[self.k as u8])?;
+        w.write_all(&self.scaled.to_le_bytes())?;
+        w.write_all(&(self.num_blocks as u64).to_le_bytes())?;
+        for word in &self.words {
+            w.write_all(&word.load(Ordering::Relaxed).to_le_bytes())?;
+        }
+        w.flush()
+    }
+
+    pub(crate) fn load(path: &Path) -> io::Result<Self> {
+        let meta = fs::metadata(path)?;
+        let file_size = meta.len();
+        if file_size < BLOOM_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Truncated Bloom filter file {:?}", path),
+            ));
+        }
+        let mut r = BufReader::with_capacity(8 << 20, File::open(path)?);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        if &magic != BLOOM_MAGIC {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Invalid Bloom filter magic in {:?}", path),
+            ));
+        }
+        let mut hdr = [0u8; 17];
+        r.read_exact(&mut hdr)?;
+        let k = hdr[0] as usize;
+        let scaled = u64::from_le_bytes(hdr[1..9].try_into().unwrap());
+        let num_blocks_u64 = u64::from_le_bytes(hdr[9..17].try_into().unwrap());
+        if k == 0 || k > 31 || scaled == 0 || num_blocks_u64 == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Invalid Bloom header in {:?}", path),
+            ));
+        }
+        let expected_size = num_blocks_u64
+            .checked_mul(64)
+            .and_then(|b| b.checked_add(BLOOM_HEADER_BYTES))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Overflow in Bloom size"))?;
+        if file_size != expected_size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Corrupted Bloom size in {:?}: expected {}, got {}",
+                    path, expected_size, file_size
+                ),
+            ));
+        }
+        let num_blocks = usize::try_from(num_blocks_u64)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Bloom blocks exceed usize"))?;
+        let num_words = num_blocks * 8;
+        let mut words = Vec::with_capacity(num_words);
+        let mut buf = [0u8; 8];
+        for _ in 0..num_words {
+            r.read_exact(&mut buf)?;
+            words.push(AtomicU64::new(u64::from_le_bytes(buf)));
+        }
+        Ok(Self {
+            k,
+            scaled,
+            num_blocks,
+            words,
+        })
     }
 }
 
@@ -516,6 +675,7 @@ pub(crate) struct WorkerStats {
     pub(crate) chunks_dropped_short: u64,
     pub(crate) chunks_dropped_n: u64,
     pub(crate) chunks_dropped_ref: u64,
+    pub(crate) chunks_dropped_similar: u64,
     pub(crate) tokens_written: u64,
 }
 
@@ -755,6 +915,12 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
     let mut reverse_complement = false;
     let mut ref_index: Option<PathBuf> = None;
     let mut max_ref_containment: f64 = 0.20;
+    let mut skip_similar = false;
+    let mut similarity_threshold: f64 = 0.80;
+    let mut dedup_scaled: u64 = 250;
+    let mut dedup_bloom_mb: usize = 2048;
+    let mut load_dedup_bloom: Option<PathBuf> = None;
+    let mut save_dedup_bloom: Option<PathBuf> = None;
     let mut keep_shards = false;
     let mut check_mode = false;
     let mut check_sample_mb: usize = 64;
@@ -771,6 +937,8 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
                        [--chunk-size 8192] [--exact-chunk-tokens] [--stride N] [--min-chunk-size 1024]\n\
                        [--max-n-frac 0.05] [--vocab ascii|compact] [--uppercase|--no-uppercase] [--no-eod]\n\
                        [--reverse-complement] [--ref-index REF.kidx] [--max-ref-containment 0.20]\n\
+                       [--skip-similar-sequences] [--similarity-threshold 0.80] [--dedup-scaled 250] [--dedup-bloom-mb 2048]\n\
+                       [--load-dedup-bloom IN.bf] [--save-dedup-bloom OUT.bf]\n\
                        [--keep-shards] [--stats-json FILE] [--threads N]"
                 );
                 return Ok(());
@@ -815,6 +983,30 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
                     .parse()
                     .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid --max-ref-containment"))?;
             }
+            "--skip-similar-sequences" => skip_similar = true,
+            "--similarity-threshold" => {
+                similarity_threshold = next_arg(args, &mut i, "--similarity-threshold")?
+                    .parse()
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid --similarity-threshold"))?;
+            }
+            "--dedup-scaled" => {
+                dedup_scaled = next_arg(args, &mut i, "--dedup-scaled")?
+                    .parse()
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid --dedup-scaled"))?;
+            }
+            "--dedup-bloom-mb" => {
+                dedup_bloom_mb = next_arg(args, &mut i, "--dedup-bloom-mb")?
+                    .parse()
+                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid --dedup-bloom-mb"))?;
+            }
+            "--load-dedup-bloom" => {
+                load_dedup_bloom = Some(PathBuf::from(next_arg(args, &mut i, "--load-dedup-bloom")?));
+                skip_similar = true;
+            }
+            "--save-dedup-bloom" => {
+                save_dedup_bloom = Some(PathBuf::from(next_arg(args, &mut i, "--save-dedup-bloom")?));
+                skip_similar = true;
+            }
             "--keep-shards" => keep_shards = true,
             "--check" => check_mode = true,
             "--check-sample-mb" => {
@@ -853,6 +1045,18 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "--max-n-frac and --max-ref-containment must be in [0.0, 1.0]",
+        ));
+    }
+    if !(0.0..=1.0).contains(&similarity_threshold) || similarity_threshold == 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--similarity-threshold must be in (0.0, 1.0]",
+        ));
+    }
+    if dedup_scaled == 0 || dedup_bloom_mb == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--dedup-scaled and --dedup-bloom-mb must be >= 1",
         ));
     }
     if threads == 0 {
@@ -898,6 +1102,11 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
             reverse_complement,
             ref_index: ref_index.as_deref(),
             max_ref_containment,
+            skip_similar,
+            similarity_threshold,
+            dedup_scaled,
+            dedup_bloom_mb,
+            load_dedup_bloom: load_dedup_bloom.as_deref(),
             keep_shards,
             stats_json: stats_json.as_deref(),
             threads,
@@ -929,6 +1138,15 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
         Some(p) => Some(Arc::new(load_kidx(&p)?)),
         None => None,
     };
+    let dedup_k: usize = ref_data.as_ref().map(|r| r.k).unwrap_or(31);
+    let bloom_data: Option<Arc<AtomicBloomFilter>> = if let Some(ref lp) = load_dedup_bloom {
+        let loaded = AtomicBloomFilter::load(lp)?;
+        Some(Arc::new(loaded))
+    } else if skip_similar {
+        Some(Arc::new(AtomicBloomFilter::new_mb(dedup_k, dedup_scaled, dedup_bloom_mb)))
+    } else {
+        None
+    };
 
     let workers = threads.min(resolved.len());
     let shards = balance_shards(&resolved, workers)?;
@@ -954,6 +1172,7 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
         };
 
         let ref_clone = ref_data.clone();
+        let bloom_clone = bloom_data.clone();
         handles.push(thread::spawn(
             move || -> io::Result<(usize, PathBuf, Vec<i32>, WorkerStats)> {
                 let mut w = BufWriter::with_capacity(4 << 20, File::create(&part_bin)?);
@@ -966,6 +1185,7 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
                     Vec::new()
                 };
                 let mut kmer_buf: Vec<u64> = Vec::new();
+                let mut dedup_buf: Vec<u64> = Vec::new();
 
                 for p in shard_files {
                     stream_fasta(&p, |seq| {
@@ -998,6 +1218,7 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
                                 stats.chunks_dropped_n += 1;
                             } else {
                                 let mut dropped_ref = false;
+                                let mut ref_extracted_scale: Option<(usize, u64)> = None;
                                 if let Some(ref ridx) = ref_clone {
                                     if !ridx.is_empty() {
                                         extract_fracminhash_kmers(chunk, ridx.k, ridx.scaled, &mut kmer_buf);
@@ -1012,32 +1233,57 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
                                                 }
                                             }
                                         }
+                                        ref_extracted_scale = Some((ridx.k, ridx.scaled));
                                     }
                                 }
                                 if dropped_ref {
                                     stats.chunks_dropped_ref += 1;
                                 } else {
-                                    if append_eod {
-                                        token_buf.push(eod_token);
+                                    let mut dropped_sim = false;
+                                    if let Some(ref bf) = bloom_clone {
+                                        let d_slice: &[u64] = match ref_extracted_scale {
+                                            Some((rk, rsc)) if rk == bf.k && bf.scaled >= rsc => {
+                                                // Zero-cost hash reuse: slice already-sorted kmer_buf!
+                                                let max_b = u64::MAX / bf.scaled;
+                                                let cut = kmer_buf.partition_point(|&h| h <= max_b);
+                                                &kmer_buf[..cut]
+                                            }
+                                            _ => {
+                                                extract_fracminhash_kmers(chunk, bf.k, bf.scaled, &mut dedup_buf);
+                                                dedup_buf.sort_unstable();
+                                                dedup_buf.dedup();
+                                                &dedup_buf
+                                            }
+                                        };
+                                        if bf.check_or_insert_slice(d_slice, similarity_threshold) {
+                                            dropped_sim = true;
+                                        }
                                     }
-                                    w.write_all(&token_buf)?;
-                                    let tlen = token_buf.len() as i32;
-                                    seq_lengths.push(tlen);
-                                    stats.chunks_written += 1;
-                                    stats.tokens_written += token_buf.len() as u64;
-
-                                    if reverse_complement {
-                                        rc_buf.clear();
-                                        for &b in chunk.iter().rev() {
-                                            rc_buf.push(lut[revcomp_ascii_byte(b) as usize]);
-                                        }
+                                    if dropped_sim {
+                                        stats.chunks_dropped_similar += 1;
+                                    } else {
                                         if append_eod {
-                                            rc_buf.push(eod_token);
+                                            token_buf.push(eod_token);
                                         }
-                                        w.write_all(&rc_buf)?;
+                                        w.write_all(&token_buf)?;
+                                        let tlen = token_buf.len() as i32;
                                         seq_lengths.push(tlen);
                                         stats.chunks_written += 1;
-                                        stats.tokens_written += rc_buf.len() as u64;
+                                        stats.tokens_written += token_buf.len() as u64;
+
+                                        if reverse_complement {
+                                            rc_buf.clear();
+                                            for &b in chunk.iter().rev() {
+                                                rc_buf.push(lut[revcomp_ascii_byte(b) as usize]);
+                                            }
+                                            if append_eod {
+                                                rc_buf.push(eod_token);
+                                            }
+                                            w.write_all(&rc_buf)?;
+                                            seq_lengths.push(tlen);
+                                            stats.chunks_written += 1;
+                                            stats.tokens_written += rc_buf.len() as u64;
+                                        }
                                     }
                                 }
                             }
@@ -1101,6 +1347,7 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
         tot.chunks_dropped_short += st.chunks_dropped_short;
         tot.chunks_dropped_n += st.chunks_dropped_n;
         tot.chunks_dropped_ref += st.chunks_dropped_ref;
+        tot.chunks_dropped_similar += st.chunks_dropped_similar;
         tot.tokens_written += st.tokens_written;
         if keep_shards && st.tokens_written > 0 {
             manifest_pairs.push(format!("{} {}_shard{:04}", st.tokens_written, out_prefix, wid));
@@ -1149,6 +1396,12 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
         format!("{:?} & {:?}", bin_path, idx_path)
     };
 
+    if let Some(ref sp) = save_dedup_bloom {
+        if let Some(ref bf) = bloom_data {
+            bf.save(sp)?;
+        }
+    }
+
     let dt = t0.elapsed().as_secs_f64();
     let mb_s = (tot.tokens_written as f64 / (1024.0 * 1024.0)) / dt.max(1e-6);
 
@@ -1156,7 +1409,8 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
         let json = format!(
             "{{\n  \"files\": {},\n  \"elapsed_sec\": {:.4},\n  \"throughput_mb_s\": {:.3},\n  \
              \"records\": {},\n  \"chunks_written\": {},\n  \"chunks_dropped_short\": {},\n  \
-             \"chunks_dropped_n\": {},\n  \"chunks_dropped_ref\": {},\n  \"tokens_written\": {}\n}}\n",
+             \"chunks_dropped_n\": {},\n  \"chunks_dropped_ref\": {},\n  \"chunks_dropped_similar\": {},\n  \
+             \"tokens_written\": {}\n}}\n",
             resolved.len(),
             dt,
             mb_s,
@@ -1165,19 +1419,21 @@ fn cmd_prepare(args: &[String]) -> io::Result<()> {
             tot.chunks_dropped_short,
             tot.chunks_dropped_n,
             tot.chunks_dropped_ref,
+            tot.chunks_dropped_similar,
             tot.tokens_written
         );
         fs::write(json_path, json)?;
     }
 
     println!(
-        "[prepare] Wrote {} in {:.2}s ({:.1} MB/s) | chunks={}, tokens={}, dropped_ref={}, dropped_n={}, dropped_short={}",
+        "[prepare] Wrote {} in {:.2}s ({:.1} MB/s) | chunks={}, tokens={}, dropped_ref={}, dropped_similar={}, dropped_n={}, dropped_short={}",
         out_desc,
         dt,
         mb_s,
         tot.chunks_written,
         tot.tokens_written,
         tot.chunks_dropped_ref,
+        tot.chunks_dropped_similar,
         tot.chunks_dropped_n,
         tot.chunks_dropped_short
     );
