@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # Meta-Evo 3B Single-Nucleotide Foundation Model — JUWELS Booster Slurm Script
-# Target: 256 nodes x 4 NVIDIA A100 (40 GB) = 1,024 GPUs (pure BF16, InfiniBand HDR)
+# Target: 128 nodes x 4 NVIDIA A100 (40 GB) = 512 GPUs (scales cleanly to 256 nodes / 1,024 GPUs)
 #
 # Usage (Stage 1: 8k bp pretraining):
 #   sbatch --account=<YOUR_JSC_PROJECT> \
@@ -20,9 +20,9 @@
 
 #SBATCH --job-name=meta-evo-3b
 #SBATCH --account=YOUR_JSC_PROJECT
-# Note: Use `largebooster` if your JSC allocation requires it for 256+ nodes.
+# Note: 128 nodes runs directly in standard `booster`; use `largebooster` if scaling to 256+ nodes.
 #SBATCH --partition=booster
-#SBATCH --nodes=256
+#SBATCH --nodes=128
 #SBATCH --ntasks-per-node=4
 #SBATCH --gres=gpu:4
 #SBATCH --cpus-per-task=12

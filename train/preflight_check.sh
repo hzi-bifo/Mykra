@@ -25,7 +25,7 @@ if [[ "${1:-}" == "--check-gpu" ]]; then
   CHECK_GPU=1
 fi
 
-NODES="${NODES:-256}"
+NODES="${NODES:-128}"
 GPUS_PER_NODE="${GPUS_PER_NODE:-4}"
 WORLD_SIZE=$((NODES * GPUS_PER_NODE))
 
