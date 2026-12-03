@@ -80,6 +80,9 @@ cat ref_db/eukaryotic_viruses/download_manifest.json
 
 Now measure real CPU + `gzip` + disk throughput **without vs. with** eukaryotic-virus filtering (`eukaryotic_viruses.kidx`) and live streaming Bloom contig dereplication (`--skip-similar-sequences`, visual specification in [docs/SEQUENCE_DEREPLICATION.md](SEQUENCE_DEREPLICATION.md)), and generate filtered `.bin`/`.idx` shards.
 
+> [!IMPORTANT]
+> **Official Tokenizer (`mykra-prep --vocab ascii`):** All Mykra training, checkpoint export, and evaluation use raw ASCII `uint8` nucleotide tokens (`A=65, C=67, G=71, T=84, N=78`) with **`<EOD> = 255` (`0xFF`)**, matching Megatron-Core's `NullTokenizer` (`eod == 255`) and Evo 2. Do **not** pass `.bin` files created by legacy `fasta2bin.py` scripts (`0..4` with `EOD=5`) into training (`preflight_check.sh` and the training scripts automatically verify `EOD=255` and reject `0..5` shards).
+
 ### Option A: Benchmark on a Real Metagenome Folder (Recommended)
 
 Point [scripts/benchmark_prep_local.sh](../scripts/benchmark_prep_local.sh) at a folder of `.fa` / `.fna` / `.fna.gz` assemblies (e.g., a few GB of SPIRE / AllTheBacteria / MAG files). By default `SKIP_SIMILAR=1` is active (`--similarity-threshold 0.80` $\approx 99.3\%$ ANI, `--dedup-scaled 250`):

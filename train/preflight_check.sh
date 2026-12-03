@@ -142,7 +142,11 @@ else
     fi
   done
   if (( ${#PREFIXES[@]} > 0 && SHARD_OK == ${#PREFIXES[@]} )); then
-    ok "All ${SHARD_OK}/${#PREFIXES[@]} Megatron dataset shards passed integrity validation (${TOTAL_DATASET_TOKENS} total tokens)"
+    if verify_mykra_ascii_shards; then
+      ok "All ${SHARD_OK}/${#PREFIXES[@]} Megatron dataset shards passed integrity & ASCII/EOD=255 vocabulary validation (${TOTAL_DATASET_TOKENS} total tokens)"
+    else
+      fail "Token vocabulary mismatch in dataset shards (expected Mykra ASCII uint8 + EOD=255 from mykra-prep)"
+    fi
     if (( TOTAL_DATASET_TOKENS <= SEQ_LENGTH )); then
       fail "Dataset has only ${TOTAL_DATASET_TOKENS} tokens, which is <= SEQ_LENGTH (${SEQ_LENGTH})!"
     else

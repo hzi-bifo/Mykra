@@ -339,3 +339,51 @@ MEGATRON_ALL_ARGS=(
   "${TRAIN_ARGS[@]}"
   "${LOG_CKPT_ARGS[@]}"
 )
+
+# Guard helper: verifies that every Megatron .bin/.idx shard in DATA_PATH uses
+# Mykra's official uint8 ASCII vocabulary (A=65, C=67, G=71, T=84, N=78, EOD=255)
+# and rejects incompatible 0..5 shards (e.g. from legacy fasta2bin.py with EOD=5).
+verify_mykra_ascii_shards() {
+  if [[ -z "${DATA_PATH:-}" ]]; then
+    return 0
+  fi
+  python3 - "${DATA_PATH}" <<'PY'
+import struct, sys
+from pathlib import Path
+
+tokens = sys.argv[1].split()
+prefixes = [tokens[0]] if len(tokens) == 1 else tokens[1::2]
+for pref in prefixes:
+    idx_p = Path(f"{pref}.idx")
+    bin_p = Path(f"{pref}.bin")
+    if not idx_p.is_file() or not bin_p.is_file():
+        continue
+    hdr = idx_p.read_bytes()[:38]
+    if len(hdr) < 38 or hdr[:9] != b"MMIDIDX\x00\x00":
+        sys.stderr.write(f"ERROR: Invalid Megatron .idx header in {idx_p}\n")
+        sys.exit(1)
+    dtype_code = hdr[17]
+    if dtype_code != 1:
+        sys.stderr.write(
+            f"ERROR: Incompatible dtype_code={dtype_code} in {idx_p} (Mykra requires uint8 dtype_code=1 from mykra-prep).\n"
+        )
+        sys.exit(1)
+    first_len = struct.unpack("<i", hdr[34:38])[0]
+    with bin_p.open("rb") as bf:
+        seq = bf.read(max(1, min(first_len, 1_048_576)))
+    if first_len <= len(seq) and seq[first_len - 1] != 255:
+        sys.stderr.write(
+            f"ERROR: Incompatible token encoding in {bin_p}: first sequence ends with byte {seq[first_len - 1]} "
+            f"instead of Mykra EOD=255 (0xFF). Did this shard come from fasta2bin.py (0..4, EOD=5)? "
+            f"Re-generate training shards with `mykra-prep prepare` (--vocab ascii).\n"
+        )
+        sys.exit(1)
+    body = seq[:-1] if first_len <= len(seq) else seq
+    if any(b < 32 for b in body[:4096]):
+        sys.stderr.write(
+            f"ERROR: Incompatible non-ASCII token bytes (<32) found in {bin_p} (likely 0..5 compact tokens from fasta2bin.py). "
+            f"Mykra training requires `mykra-prep` ASCII uint8 (A=65, C=67, G=71, T=84, N=78, EOD=255).\n"
+        )
+        sys.exit(1)
+PY
+}

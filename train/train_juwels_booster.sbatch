@@ -81,6 +81,7 @@ mkdir -p "${CHECKPOINT_DIR}" "${TENSORBOARD_DIR}"
 # Source shared 3B Megatron-Core architecture & stage configuration
 # shellcheck source=model_config.sh
 source "${REPO_DIR}/train/model_config.sh"
+verify_mykra_ascii_shards
 
 # ------------------------------------------------------------------------------
 # 2. JUWELS Booster Modules, InfiniBand Networking & Dynamic Apptainer Binds

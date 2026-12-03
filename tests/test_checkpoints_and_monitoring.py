@@ -216,6 +216,39 @@ def test_tensorboard_wandb_async_and_preflight() -> None:
         )
         assert "Existing checkpoint verified for resume" in ok_pf.stdout
 
+        # Verify preflight_check.sh rejects incompatible 0..5 fasta2bin.py shards (EOD=5 instead of 255)
+        bad_ds_pref = tmp / "fasta2bin_bad"
+        run_cmd(
+            prep_cmd
+            + [
+                "prepare",
+                "--input",
+                str(in_fa),
+                "--output-prefix",
+                str(bad_ds_pref),
+                "--vocab",
+                "compact",
+                "--chunk-size",
+                "8192",
+                "--threads",
+                "1",
+            ]
+        )
+        bad_vocab_pf = run_cmd(
+            ["bash", str(REPO_DIR / "train/preflight_check.sh")],
+            {
+                "NODES": "256",
+                "GPUS_PER_NODE": "4",
+                "STAGE": "pretrain",
+                "DATA_PATH": str(bad_ds_pref),
+                "CHECKPOINT_DIR": str(ckpt_dir),
+                "MEGATRON_DIR": str(meg_dir),
+            },
+            check=False,
+        )
+        assert bad_vocab_pf.returncode != 0, "preflight_check.sh should fail on non-ASCII / non-EOD=255 shards!"
+        assert "Incompatible token encoding" in bad_vocab_pf.stderr or "Token vocabulary mismatch" in bad_vocab_pf.stderr
+
         # Now point latest_checkpointed_iteration.txt to missing iter_0009999 -> preflight MUST fail!
         (ckpt_dir / "latest_checkpointed_iteration.txt").write_text("9999\n", encoding="utf-8")
         bad_pf = run_cmd(

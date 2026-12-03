@@ -127,6 +127,7 @@ fi
 # Source shared architecture & Megatron flags (identical code path to JUWELS Booster)
 # shellcheck source=model_config.sh
 source "${REPO_DIR}/train/model_config.sh"
+verify_mykra_ascii_shards
 
 export CUDA_DEVICE_MAX_CONNECTIONS=1
 export MASTER_PORT="${MASTER_PORT:-29501}"
