@@ -2,7 +2,7 @@
 
 This step-by-step handoff checklist is for verifying **Mykra-3B** end-to-end on our **local single-A100 cluster** before launching on JUWELS Booster:
 1. Building the tools and **downloading the NCBI eukaryotic-virus exclusion database** (`eukaryotic_viruses.kidx`),
-2. **Benchmarking binary tokenization (`uint8`) + FracMinHash filtering speed** (with vs. without filter) on real `.fna` / `.fna.gz` files,
+2. **Benchmarking binary tokenization (`uint8`) + FracMinHash reference filtering + live Bloom sequence dereplication (`--skip-similar-sequences`)** on `.fna` / `.fna.gz` files,
 3. Running **NVIDIA Megatron-Core training on 1× NVIDIA A100** (both fast `350m` smoke test and full `3b` memory/throughput verification) + live **TensorBoard**, and
 4. Exporting a **~6 GiB BF16 `LlamaForCausalLM` checkpoint** and verifying single-GPU inference (`safetensors` load, log-likelihood scoring, embeddings, and generation).
 
@@ -76,37 +76,53 @@ cat ref_db/eukaryotic_viruses/download_manifest.json
 
 ---
 
-## Step 3: Benchmark Binary Tokenization & Filtering Speed (`--check`)
+## Step 3: Benchmark Tokenization, Reference Filtering & Bloom Dereplication (`--check`)
 
-Now measure real CPU + `gzip` + disk throughput **without vs. with** eukaryotic-virus filtering (`eukaryotic_viruses.kidx`) and generate real `.bin`/`.idx` shards.
+Now measure real CPU + `gzip` + disk throughput **without vs. with** eukaryotic-virus filtering (`eukaryotic_viruses.kidx`) and live streaming Bloom contig dereplication (`--skip-similar-sequences`, visual specification in [docs/SEQUENCE_DEREPLICATION.md](SEQUENCE_DEREPLICATION.md)), and generate filtered `.bin`/`.idx` shards.
 
 ### Option A: Benchmark on a Real Metagenome Folder (Recommended)
 
-Point [scripts/benchmark_prep_local.sh](../scripts/benchmark_prep_local.sh) at a folder of `.fa` / `.fna` / `.fna.gz` assemblies (e.g., a few GB of SPIRE / AllTheBacteria / MAG files):
+Point [scripts/benchmark_prep_local.sh](../scripts/benchmark_prep_local.sh) at a folder of `.fa` / `.fna` / `.fna.gz` assemblies (e.g., a few GB of SPIRE / AllTheBacteria / MAG files). By default `SKIP_SIMILAR=1` is active (`--similarity-threshold 0.80` $\approx 99.3\%$ ANI, `--dedup-scaled 250`):
 
 ```bash
-THREADS=16 CHECK_SAMPLE_MB=256 \
+THREADS=16 CHECK_SAMPLE_MB=256 DEDUP_BLOOM_MB=2048 \
   bash scripts/benchmark_prep_local.sh /path/to/your/metagenome_sample_folder
 ```
+*(To compare speed with Bloom dereplication turned off, prefix with `SKIP_SIMILAR=0`.)*
 
 ### Option B: Benchmark Without External Files (Synthetic Spiked `.fna.gz`)
 
-If you haven't staged real FASTAs onto the test server yet, run with **no arguments**—it automatically generates 8 `.fna.gz` files (~64 Mbp total) spiked with **5% real eukaryotic-virus contigs** from `ref_db/eukaryotic_viruses` and benchmarks both speed and exact 5% viral drop accuracy:
+If you haven't staged real FASTAs onto the test server yet, run with **no arguments**—it automatically generates 8 `.fna.gz` files (~64 Mbp total) containing **5% eukaryotic-virus contigs + 10% clonal isolate duplicates + 85% distinct prokaryotic contigs**, benchmarking speed and verifying both `dropped_ref` and `dropped_similar`:
 
 ```bash
 THREADS=16 bash scripts/benchmark_prep_local.sh
 ```
 
+### Multi-Wave Bloom State Test (Optional — Verifies Cross-Job Priority Dereplication)
+
+[scripts/benchmark_prep_local.sh](../scripts/benchmark_prep_local.sh) saves the Bloom filter snapshot to `local_prep_benchmark/shards/dedup_state.bf`. You can verify cross-wave dereplication (`--load-dedup-bloom`) with a one-second dry check—re-running on the same input reloads `dedup_state.bf` so every previously kept prokaryotic chunk is immediately flagged as `DropSim`:
+
+```bash
+./rust/target/release/meta-evo-prep prepare \
+  --input local_prep_benchmark/synthetic_spiked_inputs \
+  --output-prefix local_prep_benchmark/wave2_check \
+  --chunk-size 8192 --exact-chunk-tokens --min-chunk-size 1024 \
+  --ref-index ref_db/eukaryotic_viruses/eukaryotic_viruses.kidx \
+  --skip-similar-sequences --load-dedup-bloom local_prep_benchmark/shards/dedup_state.bf \
+  --check --threads 16
+```
+
 ### Inspecting the Speed & Filtering Outputs
 
 Look inside `local_prep_benchmark/`:
-- **`bench_check_report.html`**: Open in any browser — self-contained offline dashboard with **5 SVG charts** (throughput without vs. with `.kidx` filtering, multi-thread scaling, file-size distribution, chunk fate breakdown, and dataset runtime projections).
+- **`bench_check_report.html`**: Open in any browser — self-contained offline dashboard with **5 SVG charts** (throughput without vs. with filtering, multi-thread scaling, file-size distribution, chunk fate breakdown including `Dropped (Similar)`, and dataset runtime projections).
 - **`bench_check_report.md`**: Terminal/GitHub-readable tables.
 - **`bench_check_csv/`**: 6 raw CSV files:
   - `throughput_summary.csv` — exact `seq_mb_per_s` and `disk_mb_per_s` **without filter vs. with filter** (plus filtering overhead %).
   - `thread_scaling.csv` — speedup across thread counts on your cluster CPU.
-  - `sample_chunk_fate.csv` — exact counts of `kept`, `dropped_ref` (eukaryotic virus hits), `dropped_n` (`>5%` N), and `dropped_short` (`<1,024` bp).
+  - `sample_chunk_fate.csv` — exact counts of `kept`, `dropped_ref` (eukaryotic virus hits), `dropped_similar` (Bloom near-duplicate hits), `dropped_n` (`>5%` N), and `dropped_short` (`<1,024` bp).
   - `runtime_projections.csv` — projected wall-clock hours for 1 TB / 10 TB folders.
+- **`shards/metagenome_8k_stats.json` & `shards/dedup_state.bf`**: Full shard-generation counts (`chunks_dropped_ref`, `chunks_dropped_similar`) + saved Bloom filter snapshot.
 - **`shards/metagenome_8k_megatron_data_paths.txt`**: Ready-to-train Megatron `.bin`/`.idx` shard manifest!
 
 ---
@@ -203,6 +219,6 @@ apptainer exec --nv "$PWD/env/ngc_pytorch_25.02-py3.sif" \
 Once finished on the single-A100 cluster, please drop these 5 quick metrics into chat/Slack:
 1. **`eukaryotic_viruses.kidx` build stats:** Genome count, `.kidx` file size (MB), and `unique_hashes` from `download_manifest.json`.
 2. **Tokenization & filtering speed (`throughput_summary.csv`):** `seq_mb_per_s` **without filter** vs. **with filter** (and CPU model + thread count used).
-3. **Chunk fate on real sample (`sample_chunk_fate.csv`):** `% kept`, `% dropped_ref` (eukaryotic virus hits), `% dropped_n`, `% dropped_short`.
+3. **Chunk fate on sample (`sample_chunk_fate.csv` / `metagenome_8k_stats.json`):** `% kept`, `% dropped_ref` (eukaryotic virus hits), `% dropped_similar` (Bloom dereplication hits), `% dropped_n`, `% dropped_short`.
 4. **Single-A100 Megatron training telemetry:** `TFLOP/s/GPU`, peak allocated GPU memory (GiB), and confirmation that `iter_0000010` / `iter_0000020` saved & resumed cleanly.
 5. **TensorBoard & Export check:** Confirmation that TensorBoard loss/memory/timer curves loaded and `export_checkpoint.py` produced `model.safetensors`.

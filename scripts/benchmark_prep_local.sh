@@ -4,16 +4,19 @@
 #
 # End-to-end test & speed benchmark for:
 #   1. Eukaryotic-virus exclusion DB (`eukaryotic_viruses.kidx`) presence / build
-#   2. Binary tokenization + FracMinHash filtering throughput (`--check`: No-Filter vs
-#      With-Filter MB/s, thread scaling, drop rates, and Tbp runtime projections)
+#   2. Binary tokenization + FracMinHash reference filtering + live Bloom contig
+#      dereplication (`--skip-similar-sequences`) throughput & drop rates (`--check`)
 #   3. Real `.bin`/`.idx` shard generation (`--keep-shards`) ready for `train_local_single_a100.sh`
 #
 # Usage:
 #   # A. Benchmark on your own FASTA / FASTA.gz folder or file:
 #   bash scripts/benchmark_prep_local.sh /path/to/metagenome_folder
 #
-#   # B. Benchmark with auto-generated ~64 MB `.fna.gz` dataset (spiked with 5% euk-virus hits):
+#   # B. Benchmark with auto-generated ~64 MB `.fna.gz` dataset (5% euk-virus + 10% clonal duplicates):
 #   bash scripts/benchmark_prep_local.sh
+#
+#   # Optional toggles:
+#   SKIP_SIMILAR=1 DEDUP_BLOOM_MB=2048 SIMILARITY_THRESHOLD=0.80 bash scripts/benchmark_prep_local.sh ...
 # ==============================================================================
 
 set -euo pipefail
@@ -26,6 +29,30 @@ REF_KIDX="${REF_KIDX:-${REF_DIR}/eukaryotic_viruses.kidx}"
 THREADS="${THREADS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)}"
 CHECK_SAMPLE_MB="${CHECK_SAMPLE_MB:-128}"
 MAX_REF_CONTAINMENT="${MAX_REF_CONTAINMENT:-0.05}"
+SKIP_SIMILAR="${SKIP_SIMILAR:-1}"
+SIMILARITY_THRESHOLD="${SIMILARITY_THRESHOLD:-0.80}"
+DEDUP_SCALED="${DEDUP_SCALED:-250}"
+DEDUP_BLOOM_MB="${DEDUP_BLOOM_MB:-512}"
+
+DEDUP_ARGS=()
+if [[ "${SKIP_SIMILAR}" == "1" ]]; then
+  DEDUP_ARGS+=(
+    --skip-similar-sequences
+    --similarity-threshold "${SIMILARITY_THRESHOLD}"
+    --dedup-scaled "${DEDUP_SCALED}"
+    --dedup-bloom-mb "${DEDUP_BLOOM_MB}"
+    --save-dedup-bloom "${OUT_DIR}/shards/dedup_state.bf"
+  )
+fi
+DEDUP_CHECK_ARGS=()
+if [[ "${SKIP_SIMILAR}" == "1" ]]; then
+  DEDUP_CHECK_ARGS+=(
+    --skip-similar-sequences
+    --similarity-threshold "${SIMILARITY_THRESHOLD}"
+    --dedup-scaled "${DEDUP_SCALED}"
+    --dedup-bloom-mb "${DEDUP_BLOOM_MB}"
+  )
+fi
 
 mkdir -p "${OUT_DIR}"
 
@@ -67,15 +94,23 @@ if [[ -z "${INPUT_TARGET}" ]]; then
   INPUT_TARGET="${OUT_DIR}/synthetic_spiked_inputs"
   if [[ ! -d "${INPUT_TARGET}" ]]; then
     echo ""
-    echo "[bench] No input folder provided — generating 8 gzipped FASTA files (~64 Mbp total, 5% euk-virus spiked) in ${INPUT_TARGET}..."
+    echo "[bench] No input folder provided — generating 8 gzipped FASTA files (~64 Mbp total: 5% euk-virus + 10% clonal duplicates + 85% unique prokaryotic) in ${INPUT_TARGET}..."
     mkdir -p "${INPUT_TARGET}"
     python3 - "${INPUT_TARGET}" "${REF_DIR}/eukaryotic_viruses.fna.gz" <<'PY'
-import gzip, os, random, sys
+import gzip, random, sys
 from pathlib import Path
 
 out_dir = Path(sys.argv[1])
 virus_fna = Path(sys.argv[2])
 rng = random.Random(42)
+trans = bytes([b"ACGT"[b & 3] for b in range(256)])
+
+def rand_dna(length: int) -> str:
+    return rng.randbytes(length).translate(trans).decode("ascii")
+
+# Use 2 * 8191 = 16,382 bp so each contig yields 2 exact 8,192-token chunks (8,191 bp + EOD)
+chunk_bp = 8191
+contig_bp = chunk_bp * 2
 
 # Load a real eukaryotic virus contig snippet if available so filtering drops ~5% realistically
 virus_seq = ""
@@ -85,28 +120,29 @@ if virus_fna.is_file():
         for line in vf:
             if not line.startswith(">"):
                 chunks.append(line.strip())
-                if sum(len(c) for c in chunks) >= 16384:
+                if sum(len(c) for c in chunks) >= contig_bp:
                     break
-        virus_seq = "".join(chunks)[:8192]
+        virus_seq = "".join(chunks)[:chunk_bp]
 
 if len(virus_seq) < 4096:
-    virus_seq = "".join(rng.choices("ACGT", k=8192))
+    virus_seq = rand_dna(chunk_bp)
 
-bases = "ACGT"
+# Fixed clonal strain contig repeated 10% of the time across shards (first kept, rest dropped_similar)
+clonal_strain = rand_dna(contig_bp)
+
 for shard in range(8):
     gz_path = out_dir / f"metagenome_part_{shard:02d}.fna.gz"
-    # Build ~8 Mbp per file (500 contigs x 16 kbp)
-    block = "".join(rng.choices(bases, k=16384))
     with gzip.open(gz_path, "wt", encoding="utf-8", compresslevel=1) as out_f:
         for c in range(500):
             if c % 20 == 0:
-                # 5% spiked eukaryotic-virus contig
+                # 5% spiked eukaryotic-virus contig -> dropped_ref
                 out_f.write(f">spiked_euk_virus_{shard}_{c}\n{virus_seq * 2}\n")
+            elif c % 10 == 1:
+                # 10% clonal isolate duplicate -> first kept, rest dropped_similar!
+                out_f.write(f">clonal_ecoli_dup_{shard}_{c}\n{clonal_strain}\n")
             else:
-                # Rotate random block slightly so k-mers vary
-                rot = (c * 97) % 8192
-                seq = block[rot:] + block[:rot]
-                out_f.write(f">prok_contig_{shard}_{c}\n{seq}\n")
+                # 85% genuinely distinct prokaryotic contigs
+                out_f.write(f">prok_contig_{shard}_{c}\n{rand_dna(contig_bp)}\n")
 PY
   fi
 fi
@@ -114,7 +150,7 @@ fi
 # 3. Run `--check` benchmark (measures No-Filter vs With-Filter MB/s, thread scaling, CSVs & HTML)
 echo ""
 echo "=========================================================================="
-echo "[2/3] Running Tokenization & Eukaryotic-Virus Filtering Speed Benchmark (--check)"
+echo "[2/3] Running Tokenization, Ref-Filter & Bloom Dereplication Speed Benchmark (--check)"
 echo "=========================================================================="
 "${PREP_CMD[@]}" prepare \
   --input "${INPUT_TARGET}" \
@@ -123,6 +159,7 @@ echo "==========================================================================
   --max-n-frac 0.05 \
   --ref-index "${REF_KIDX}" \
   --max-ref-containment "${MAX_REF_CONTAINMENT}" \
+  ${DEDUP_CHECK_ARGS[@]+"${DEDUP_CHECK_ARGS[@]}"} \
   --keep-shards \
   --threads "${THREADS}" \
   --check --check-sample-mb "${CHECK_SAMPLE_MB}"
@@ -130,7 +167,7 @@ echo "==========================================================================
 # 4. Run actual `.bin`/`.idx` shard generation so shards can be passed straight to `train_local_single_a100.sh`
 echo ""
 echo "=========================================================================="
-echo "[3/3] Writing Filtered Megatron .bin/.idx Shards -> ${OUT_DIR}/shards"
+echo "[3/3] Writing Filtered & Dereplicated Megatron .bin/.idx Shards -> ${OUT_DIR}/shards"
 echo "=========================================================================="
 mkdir -p "${OUT_DIR}/shards"
 "${PREP_CMD[@]}" prepare \
@@ -140,6 +177,7 @@ mkdir -p "${OUT_DIR}/shards"
   --max-n-frac 0.05 \
   --ref-index "${REF_KIDX}" \
   --max-ref-containment "${MAX_REF_CONTAINMENT}" \
+  ${DEDUP_ARGS[@]+"${DEDUP_ARGS[@]}"} \
   --keep-shards \
   --stats-json "${OUT_DIR}/shards/metagenome_8k_stats.json" \
   --threads "${THREADS}"
