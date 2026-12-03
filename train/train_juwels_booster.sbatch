@@ -215,6 +215,24 @@ post_leg_housekeeping() {
         --remove-incomplete || true
     fi
 
+    # Zero-overhead post-leg TensorBoard biological/biome/MFU snapshot (runs once after srun exits, before archiving)
+    if [[ "${TB_SIDECAR_EVAL:-1}" == "1" && -f "${REPO_DIR}/scripts/tb_eval_sidecar.py" ]]; then
+      HOLDOUT_SRC="${HOLDOUT_DIR:-${REPO_DIR}/ref_db/holdout}"
+      EUK_SRC="${EUK_VIRUS_FNA:-${REPO_DIR}/ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz}"
+      apptainer exec --nv --bind "${BIND_PATHS}" "${CONTAINER_IMAGE}" \
+        python3 "${REPO_DIR}/scripts/tb_eval_sidecar.py" \
+          --checkpoint-dir "${CHECKPOINT_DIR}" \
+          --tensorboard-dir "${TENSORBOARD_DIR}" \
+          --model-size "${MODEL_SIZE}" \
+          --seq-length "${SEQ_LENGTH}" \
+          --holdout-dir "${HOLDOUT_SRC}" \
+          --euk-virus-fna "${EUK_SRC}" \
+          --log-dir "${SUBMIT_BASE}/logs" \
+          --world-size "$((SLURM_NNODES * GPUS_PER_NODE))" \
+          --device cuda:0 \
+          --latest-only || true
+    fi
+
     # Optionally archive verified milestone checkpoints + TensorBoard logs from /p/scratch to /p/project
     if [[ -n "${CKPT_ARCHIVE_DIR:-}" ]]; then
       python3 "${REPO_DIR}/scripts/manage_checkpoints.py" archive "${CHECKPOINT_DIR}" \

@@ -41,7 +41,8 @@ Mykra/
 │   ├── build_data_blend.py        # Multi-biome weighted Megatron --data-path manifest builder
 │   ├── manage_checkpoints.py      # Checkpoint verifier, pruner, crash repair, archiver & Slurm log parser
 │   ├── export_checkpoint.py       # Megatron torch_dist -> ~6 GiB HuggingFace LlamaForCausalLM BF16 exporter
-│   └── launch_tensorboard.sh      # TensorBoard launcher + SSH tunnel helper + offline WandB sync
+│   ├── tb_eval_sidecar.py         # Zero-overhead TensorBoard sidecar (per-biome bpb, CDS AUROC, viral gap, MFU)
+│   └── launch_tensorboard.sh      # TensorBoard launcher (--with-eval sidecar) + SSH tunnel + offline WandB sync
 ├── train/
 │   ├── model_config.sh            # Shared 3.02B Megatron-Core BF16 & RoPE CP=4 config
 │   ├── build_container_juwels.sh  # Pull NGC PyTorch -> Apptainer .sif + clone Megatron-LM
@@ -299,10 +300,11 @@ MEGATRON_DIR=/path/to/Megatron-LM bash train/train_local_single_a100.sh
 
 Both `train/train_juwels_booster.sbatch` and `train/train_local_single_a100.sh` automatically log **loss, validation perplexity, step timers, GPU memory, throughput (TFLOP/s/GPU), and parameter/gradient norms** to `${CHECKPOINT_DIR}/tensorboard` (with optional Weights & Biases support via `WANDB_PROJECT=...`, defaulting to `WANDB_MODE=offline` on internet-isolated JUWELS compute nodes), save distributed `torch_dist` checkpoints (`--async-save` enabled by default on JUWELS), and rotate ~40 GiB optimizer checkpoints at the end of each 24h Slurm leg (`CKPT_KEEP_LAST=3`, `CKPT_KEEP_EVERY=5000`).
 
-- **Launch TensorBoard (locally or on a JUWELS login node via NGC Apptainer `.sif` + SSH tunnel):**
+- **Launch TensorBoard + Zero-Overhead Automated Evaluation Sidecar (`--with-eval`):**
+  Adds out-of-band checkpoint evaluations (`mykra_biomes_bpb/*` across all 6 holdout strata, `mykra_biology/zero_shot_cds_auroc`, `mykra_filter/euk_virus_vs_prok_ppl_ratio`, `mykra_health/mfu_pct`, and `DECISION_DASHBOARD.md` in TensorBoard's Text tab) with **0% stall on training GPUs**:
   ```bash
   CONTAINER_IMAGE=/p/project/<YOUR_JSC_PROJECT>/mykra-env/ngc_pytorch_25.02-py3.sif \
-    bash scripts/launch_tensorboard.sh /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k --port 6006
+    bash scripts/launch_tensorboard.sh /p/scratch/<YOUR_JSC_PROJECT>/ckpts/mykra_3b_8k --with-eval --port 6006
   ```
 - **Sync offline compute-node WandB runs from a login node:**
   ```bash

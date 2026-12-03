@@ -118,10 +118,12 @@ FULL_RECOMPUTE=1 MODEL_SIZE=350m SEQ_LENGTH=2048 PRECISION=fp16 TRAIN_ITERS=10 S
   bash train/train_local_single_a100.sh
 ```
 
-### 4.4 Check Checkpoints & TensorBoard
+### 4.4 Check Checkpoints & TensorBoard (+ Automated Biological/Biome Eval Sidecar)
 ```bash
 python3 scripts/manage_checkpoints.py status local_t4_run/run_125m/checkpoints
-bash scripts/launch_tensorboard.sh local_t4_run/run_125m/checkpoints --port 6006
+# --with-eval watches checkpoints out-of-band and adds per-biome bpb, zero-shot CDS AUROC,
+# viral PPL ratio, and DECISION_DASHBOARD.md directly into TensorBoard:
+bash scripts/launch_tensorboard.sh local_t4_run/run_125m/checkpoints --with-eval --model-size 125m --port 6006
 ```
 
 ---

@@ -268,8 +268,89 @@ def test_tensorboard_wandb_async_and_preflight() -> None:
     print("PASS [3]: TensorBoard/WandB/async-save flags and pre-flight checkpoint verification passed.")
 
 
+def test_tb_eval_sidecar() -> None:
+    import gzip
+    import numpy as np
+
+    sys.path.insert(0, str(REPO_DIR / "scripts"))
+    import export_checkpoint as ec
+
+    with tempfile.TemporaryDirectory() as tmp_s:
+        tmp = Path(tmp_s)
+        ckpt_dir = tmp / "ckpts"
+        tb_dir = ckpt_dir / "tensorboard"
+        logs_dir = tmp / "logs"
+        holdout_dir = tmp / "holdout"
+        (holdout_dir / "val").mkdir(parents=True)
+        (holdout_dir / "cds").mkdir(parents=True)
+        logs_dir.mkdir(parents=True)
+
+        # Create 2 complete checkpoints (iter_0000100 & iter_0000200) with tiny Megatron weights
+        cfg = ec.MODEL_PRESETS["tiny"]
+        for step in (100, 200):
+            make_torch_dist_ckpt(ckpt_dir, step)
+            sd = ec.build_random_megatron_state_dict(cfg, seed=step)
+            np.savez(ckpt_dir / f"iter_{step:07d}" / "model_weights.npz", **sd)
+        (ckpt_dir / "latest_checkpointed_iteration.txt").write_text("200\n", encoding="utf-8")
+
+        # Create mock multi-biome validation FASTAs, CDS FASTA, euk-virus FASTA, and Slurm log
+        rng = random.Random(7)
+        for st_name in ("soil_bgc", "archaea"):
+            seq = "".join(rng.choices("ACGT", k=512))
+            with gzip.open(holdout_dir / "val" / f"{st_name}.fna.gz", "wt", encoding="utf-8") as gz:
+                gz.write(f">{st_name}_1\n{seq}\n")
+
+        with gzip.open(holdout_dir / "cds" / "val_cds.fna.gz", "wt", encoding="utf-8") as cgz:
+            for g_idx in range(6):
+                codons = "".join(rng.choice(["TAT", "CAA", "GAA", "TTA", "TCA", "GCT"]) for _ in range(60))
+                cgz.write(f">gene_{g_idx}\nATG{codons}TAA\n")
+
+        euk_fna = tmp / "euk_viruses.fna.gz"
+        with gzip.open(euk_fna, "wt", encoding="utf-8") as vgz:
+            vgz.write(f">v1\n{''.join(rng.choices('ACGT', k=512))}\n")
+
+        (logs_dir / "slurm-mykra-1.out").write_text(
+            " iteration      100/   10000 | consumed samples:       102400 | elapsed time per iteration (ms): 2200.0 | learning rate: 3.0E-04 | global batch size:  1024 | lm loss: 1.380000E+00 | grad norm: 0.950 |\n"
+            " iteration      200/   10000 | consumed samples:       204800 | elapsed time per iteration (ms): 2150.0 | learning rate: 3.0E-04 | global batch size:  1024 | lm loss: 1.310000E+00 | grad norm: 0.820 |\n",
+            encoding="utf-8",
+        )
+
+        res1 = run_cmd([
+            sys.executable,
+            str(REPO_DIR / "scripts/tb_eval_sidecar.py"),
+            "--checkpoint-dir", str(ckpt_dir),
+            "--tensorboard-dir", str(tb_dir),
+            "--model-size", "tiny",
+            "--seq-length", "512",
+            "--holdout-dir", str(holdout_dir),
+            "--euk-virus-fna", str(euk_fna),
+            "--log-dir", str(logs_dir),
+            "--numpy",
+        ])
+        assert "iter_0000100 done" in res1.stdout and "iter_0000200 done" in res1.stdout
+        tfevents = list((tb_dir / "mykra_sidecar").glob("events.out.tfevents.*"))
+        assert len(tfevents) >= 1 and tfevents[0].stat().st_size > 200
+        dash = (tb_dir / "DECISION_DASHBOARD.md").read_text(encoding="utf-8")
+        assert "Zero-Shot CDS `AUROC`" in dash and "Euk-Virus / Prok PPL Ratio" in dash and "`soil_bgc`" in dash
+
+        # Second invocation must skip already-evaluated checkpoints idempotently
+        res2 = run_cmd([
+            sys.executable,
+            str(REPO_DIR / "scripts/tb_eval_sidecar.py"),
+            "--checkpoint-dir", str(ckpt_dir),
+            "--tensorboard-dir", str(tb_dir),
+            "--model-size", "tiny",
+            "--seq-length", "512",
+            "--holdout-dir", str(holdout_dir),
+            "--numpy",
+        ])
+        assert "Evaluating checkpoint" not in res2.stdout
+    print("PASS [4]: Zero-overhead TensorBoard sidecar (per-biome bpb, CDS AUROC, viral ratio, MFU & dashboard) verified.")
+
+
 if __name__ == "__main__":
     test_status_prune_repair_archive()
     test_parse_multi_requeue_logs()
     test_tensorboard_wandb_async_and_preflight()
+    test_tb_eval_sidecar()
     print("\nALL CHECKPOINT & MONITORING TESTS PASSED!")

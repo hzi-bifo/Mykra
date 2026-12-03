@@ -189,6 +189,31 @@ if [[ -f "${REPO_DIR}/scripts/manage_checkpoints.py" ]]; then
   echo ""
   python3 "${REPO_DIR}/scripts/manage_checkpoints.py" status "${CHECKPOINT_DIR}" || true
 fi
+
+if [[ "${TB_SIDECAR_EVAL:-1}" == "1" && -f "${REPO_DIR}/scripts/tb_eval_sidecar.py" && -d "${REPO_DIR}/ref_db/holdout" ]]; then
+  echo "[local-gpu] Running fast post-run TensorBoard biological & biome sidecar snapshot..."
+  if [[ -n "${CONTAINER_IMAGE:-}" && -f "${CONTAINER_IMAGE}" ]]; then
+    apptainer exec --nv --bind "${LOCAL_BINDS}" "${CONTAINER_IMAGE}" \
+      python3 "${REPO_DIR}/scripts/tb_eval_sidecar.py" \
+        --checkpoint-dir "${CHECKPOINT_DIR}" \
+        --tensorboard-dir "${TENSORBOARD_DIR}" \
+        --model-size "${MODEL_SIZE}" \
+        --seq-length "${SEQ_LENGTH}" \
+        --holdout-dir "${REPO_DIR}/ref_db/holdout" \
+        --euk-virus-fna "${REPO_DIR}/ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz" \
+        --device cuda --latest-only || true
+  else
+    python3 "${REPO_DIR}/scripts/tb_eval_sidecar.py" \
+      --checkpoint-dir "${CHECKPOINT_DIR}" \
+      --tensorboard-dir "${TENSORBOARD_DIR}" \
+      --model-size "${MODEL_SIZE}" \
+      --seq-length "${SEQ_LENGTH}" \
+      --holdout-dir "${REPO_DIR}/ref_db/holdout" \
+      --euk-virus-fna "${REPO_DIR}/ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz" \
+      --device auto --latest-only || true
+  fi
+fi
+
 echo ""
-echo "[local-a100] View live/recorded TensorBoard curves with:"
-echo "  bash scripts/launch_tensorboard.sh \"${TENSORBOARD_DIR}\""
+echo "[local-gpu] View live/recorded TensorBoard curves (+ automated eval sidecar) with:"
+echo "  bash scripts/launch_tensorboard.sh \"${CHECKPOINT_DIR}\" --with-eval --model-size ${MODEL_SIZE}"

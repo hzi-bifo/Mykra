@@ -201,9 +201,9 @@ sbatch --job-name=mykra-1a100 --gres=gpu:1 --cpus-per-task=12 --mem=64G --time=0
 # Verify saved checkpoints and TensorBoard event files:
 python3 scripts/manage_checkpoints.py status local_smoke_run/run_350m/checkpoints
 
-# Start TensorBoard (prints exact SSH port-forwarding command for your laptop browser):
+# Start TensorBoard (+ zero-overhead --with-eval sidecar for per-biome bpb, CDS AUROC & DECISION_DASHBOARD.md):
 CONTAINER_IMAGE="$PWD/env/ngc_pytorch_25.02-py3.sif" \
-  bash scripts/launch_tensorboard.sh local_smoke_run/run_350m/checkpoints --port 6006
+  bash scripts/launch_tensorboard.sh local_smoke_run/run_350m/checkpoints --with-eval --model-size 350m --port 6006
 ```
 
 ---

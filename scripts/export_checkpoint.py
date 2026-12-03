@@ -178,6 +178,12 @@ def load_megatron_state_dict_to_numpy(ckpt_path: Path) -> Dict[str, np.ndarray]:
         data = np.load(ckpt_path)
         return {k: np.asarray(data[k], dtype=np.float32) for k in data.files}
 
+    if ckpt_path.is_dir():
+        resolved_dir = resolve_checkpoint_iter_dir(ckpt_path)
+        if (resolved_dir / "model_weights.npz").is_file():
+            data = np.load(resolved_dir / "model_weights.npz")
+            return {k: np.asarray(data[k], dtype=np.float32) for k in data.files}
+
     try:
         import torch
     except ImportError as exc:

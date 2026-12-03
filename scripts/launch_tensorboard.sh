@@ -26,6 +26,10 @@ PORT="${TB_PORT:-6006}"
 HOST="${TB_HOST:-127.0.0.1}"
 LOGDIR_SPEC=""
 SYNC_WANDB_DIR=""
+WITH_EVAL="${TB_WITH_EVAL:-0}"
+EVAL_MODEL_SIZE="${MODEL_SIZE:-3b}"
+EVAL_HOLDOUT_DIR="${HOLDOUT_DIR:-}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -35,6 +39,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --host)
       HOST="${2:?Missing host after --host}"
+      shift 2
+      ;;
+    --with-eval)
+      WITH_EVAL=1
+      shift
+      ;;
+    --model-size)
+      EVAL_MODEL_SIZE="${2:?Missing model size after --model-size}"
+      shift 2
+      ;;
+    --holdout-dir)
+      EVAL_HOLDOUT_DIR="${2:?Missing directory after --holdout-dir}"
       shift 2
       ;;
     --sync-wandb)
@@ -109,12 +125,47 @@ else
     exit 1
   fi
   # Convenience: if user passed CHECKPOINT_DIR containing a tensorboard/ subfolder, point directly to it
+  CKPT_CANDIDATE=""
   if [[ -d "${LOGDIR_SPEC}/tensorboard" ]]; then
+    CKPT_CANDIDATE="$(cd "${LOGDIR_SPEC}" && pwd)"
     RESOLVED_SPEC="$(cd "${LOGDIR_SPEC}/tensorboard" && pwd)"
   else
     RESOLVED_SPEC="$(cd "${LOGDIR_SPEC}" && pwd)"
+    if [[ -f "$(dirname "${RESOLVED_SPEC}")/latest_checkpointed_iteration.txt" ]]; then
+      CKPT_CANDIDATE="$(cd "$(dirname "${RESOLVED_SPEC}")" && pwd)"
+    fi
   fi
   BIND_DIRS+=("${RESOLVED_SPEC}")
+fi
+
+SIDECAR_PID=""
+cleanup_sidecar() {
+  if [[ -n "${SIDECAR_PID}" ]]; then
+    kill "${SIDECAR_PID}" 2>/dev/null || true
+  fi
+}
+trap cleanup_sidecar EXIT INT TERM
+
+if [[ "${WITH_EVAL}" == "1" && -n "${CKPT_CANDIDATE:-}" && -f "${REPO_DIR}/scripts/tb_eval_sidecar.py" ]]; then
+  H_DIR="${EVAL_HOLDOUT_DIR:-${REPO_DIR}/ref_db/holdout}"
+  echo "[tb-sidecar] Starting zero-overhead background checkpoint evaluator on ${CKPT_CANDIDATE}..."
+  if [[ -n "${CONTAINER_IMAGE:-}" && -f "${CONTAINER_IMAGE}" ]]; then
+    apptainer exec --bind "${REPO_DIR},${CKPT_CANDIDATE},${RESOLVED_SPEC}" "${CONTAINER_IMAGE}" \
+      python3 "${REPO_DIR}/scripts/tb_eval_sidecar.py" \
+        --checkpoint-dir "${CKPT_CANDIDATE}" \
+        --tensorboard-dir "${RESOLVED_SPEC}" \
+        --model-size "${EVAL_MODEL_SIZE}" \
+        --holdout-dir "${H_DIR}" \
+        --watch &
+  else
+    python3 "${REPO_DIR}/scripts/tb_eval_sidecar.py" \
+      --checkpoint-dir "${CKPT_CANDIDATE}" \
+      --tensorboard-dir "${RESOLVED_SPEC}" \
+      --model-size "${EVAL_MODEL_SIZE}" \
+      --holdout-dir "${H_DIR}" \
+      --watch &
+  fi
+  SIDECAR_PID=$!
 fi
 
 USER_NAME="${USER:-$(whoami)}"
@@ -124,6 +175,9 @@ echo "==========================================================================
 echo "Mykra TensorBoard Server"
 echo "  Log dir : ${RESOLVED_SPEC}"
 echo "  Bind    : http://${HOST}:${PORT}"
+if [[ -n "${SIDECAR_PID}" ]]; then
+  echo "  Sidecar : ACTIVE (PID ${SIDECAR_PID}; writes ${RESOLVED_SPEC}/DECISION_DASHBOARD.md)"
+fi
 echo ""
 echo "  If running on JUWELS Booster login node or a remote A100 server,"
 echo "  run this SSH tunnel on your laptop, then open http://localhost:${PORT} :"
@@ -131,13 +185,26 @@ echo "    ssh -N -L ${PORT}:127.0.0.1:${PORT} ${USER_NAME}@${HOST_FQDN}"
 echo "=========================================================================="
 
 if command -v tensorboard >/dev/null 2>&1; then
-  exec tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  if [[ -n "${SIDECAR_PID}" ]]; then
+    tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  else
+    exec tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  fi
 elif python3 -c "import tensorboard" >/dev/null 2>&1; then
-  exec python3 -m tensorboard.main "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  if [[ -n "${SIDECAR_PID}" ]]; then
+    python3 -m tensorboard.main "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  else
+    exec python3 -m tensorboard.main "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  fi
 elif [[ -n "${CONTAINER_IMAGE:-}" && -f "${CONTAINER_IMAGE}" ]]; then
   IFS=, eval 'BIND_ARG="${BIND_DIRS[*]}"'
-  exec apptainer exec --bind "${BIND_ARG}" "${CONTAINER_IMAGE}" \
-    tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  if [[ -n "${SIDECAR_PID}" ]]; then
+    apptainer exec --bind "${BIND_ARG}" "${CONTAINER_IMAGE}" \
+      tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  else
+    exec apptainer exec --bind "${BIND_ARG}" "${CONTAINER_IMAGE}" \
+      tensorboard "${TB_ARG}" "${RESOLVED_SPEC}" --host "${HOST}" --port "${PORT}" --reload_interval 15
+  fi
 else
   echo "Error: 'tensorboard' not found on host. Either set CONTAINER_IMAGE=/path/to/ngc_pytorch.sif or run 'pip install tensorboard'." >&2
   exit 1
