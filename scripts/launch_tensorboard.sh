@@ -160,7 +160,11 @@ if [[ "${WITH_EVAL}" == "1" && -n "${CKPT_CANDIDATE:-}" && -f "${REPO_DIR}/scrip
   H_DIR="${EVAL_HOLDOUT_DIR:-${REPO_DIR}/ref_db/holdout}"
   echo "[tb-sidecar] Starting zero-overhead background checkpoint evaluator on ${CKPT_CANDIDATE}..."
   if [[ -n "${CONTAINER_IMAGE:-}" && -f "${CONTAINER_IMAGE}" ]]; then
-    apptainer exec --bind "${REPO_DIR},${CKPT_CANDIDATE},${RESOLVED_SPEC}" "${CONTAINER_IMAGE}" \
+    SIDECAR_BINDS="${REPO_DIR},${CKPT_CANDIDATE},${RESOLVED_SPEC}"
+    if [[ -n "${MEGATRON_DIR:-}" && -d "${MEGATRON_DIR}" ]]; then
+      SIDECAR_BINDS="${SIDECAR_BINDS},${MEGATRON_DIR}"
+    fi
+    apptainer exec --bind "${SIDECAR_BINDS}" "${CONTAINER_IMAGE}" \
       python3 "${REPO_DIR}/scripts/tb_eval_sidecar.py" \
         --checkpoint-dir "${CKPT_CANDIDATE}" \
         --tensorboard-dir "${RESOLVED_SPEC}" \

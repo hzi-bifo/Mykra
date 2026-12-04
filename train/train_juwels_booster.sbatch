@@ -109,10 +109,12 @@ export NCCL_DEBUG="${NCCL_DEBUG:-WARN}"
 export TORCH_NCCL_ASYNC_ERROR_HANDLING=1
 export TORCH_NCCL_BLOCKING_WAIT=1
 
-# Ensure cache dirs sit on fast scratch rather than small JSC $HOME
+# Ensure cache dirs sit on fast scratch rather than small JSC $HOME (override APPTAINERENV_* from model_config.sh)
 export TRITON_CACHE_DIR="${CHECKPOINT_DIR}/.triton_cache"
 export TORCH_EXTENSIONS_DIR="${CHECKPOINT_DIR}/.torch_extensions"
-mkdir -p "${TRITON_CACHE_DIR}" "${TORCH_EXTENSIONS_DIR}"
+export APPTAINERENV_TRITON_CACHE_DIR="${CHECKPOINT_DIR}/.triton_cache_ngc"
+export APPTAINERENV_TORCHINDUCTOR_CACHE_DIR="${CHECKPOINT_DIR}/.inductor_cache_ngc"
+mkdir -p "${TRITON_CACHE_DIR}" "${TORCH_EXTENSIONS_DIR}" "${APPTAINERENV_TRITON_CACHE_DIR}" "${APPTAINERENV_TORCHINDUCTOR_CACHE_DIR}"
 
 # Build BIND_PATHS dynamically from existing host directories so Apptainer never fails on unmounted paths
 if [[ -z "${BIND_PATHS:-}" ]]; then
