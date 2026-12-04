@@ -24,12 +24,37 @@ import argparse
 import datetime as dt
 import json
 import math
+import os
 import struct
 import sys
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import numpy as np
+
+
+def _ensure_megatron_importable() -> None:
+    """Make `megatron` importable for reading `torch_dist` checkpoints.
+
+    The checkpoint's `.metadata` file is a pickle that references `megatron.core` classes, so unpickling it fails
+    with `ModuleNotFoundError: No module named 'megatron'` unless Megatron-LM is on sys.path (e.g. when running
+    `apptainer exec ... python3 scripts/export_checkpoint.py` as documented). Looks at $MEGATRON_DIR, then at
+    `env/Megatron-LM` (where scripts/setup_conda_local.sh and train/build_container_juwels.sh "$PWD/env" put it).
+    """
+    try:
+        import megatron  # noqa: F401
+        return
+    except ImportError:
+        pass
+    repo_dir = Path(__file__).resolve().parent.parent
+    for cand in (os.environ.get("MEGATRON_DIR"), str(repo_dir / "env" / "Megatron-LM")):
+        if cand and (Path(cand) / "megatron" / "core").is_dir():
+            sys.path.insert(0, cand)
+            return
+    raise ModuleNotFoundError(
+        "Reading a Megatron torch_dist checkpoint needs Megatron-LM importable: set MEGATRON_DIR=/path/to/Megatron-LM "
+        "(inside a container, make sure that path is bound) or add it to PYTHONPATH."
+    )
 
 
 MODEL_PRESETS: Dict[str, Dict[str, int]] = {
@@ -210,6 +235,7 @@ def load_megatron_state_dict_to_numpy(ckpt_path: Path) -> Dict[str, np.ndarray]:
         return {k: tensor_to_f32_np(v) for k, v in model_sd.items() if hasattr(v, "shape")}
 
     # Case 2: Modern Megatron-Core sharded `torch_dist` directory (.metadata + *.distcp)
+    _ensure_megatron_importable()
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.metadata import TensorStorageMetadata
 
@@ -226,11 +252,16 @@ def load_megatron_state_dict_to_numpy(ckpt_path: Path) -> Dict[str, np.ndarray]:
     if not state_dict_template:
         raise RuntimeError(f"No model weight tensors found in torch_dist metadata at {iter_dir}")
 
-    # Load without initializing a distributed process group (PyTorch >= 2.3 no_dist=True)
+    # Load without initializing a distributed process group. Older PyTorch 2.x needs `no_dist=True`; newer releases
+    # (e.g. 2.7 in NGC 25.02) removed that argument and load non-distributed automatically when no process group is
+    # initialized, so `no_dist` raises "load() got an unexpected keyword argument 'no_dist'" there.
+    load_fn = getattr(dcp, "load", None) or dcp.load_state_dict
     try:
-        dcp.load(state_dict_template, storage_reader=reader, no_dist=True)
-    except AttributeError:
-        dcp.load_state_dict(state_dict_template, storage_reader=reader, no_dist=True)
+        load_fn(state_dict_template, storage_reader=reader, no_dist=True)
+    except TypeError as exc:
+        if "no_dist" not in str(exc):
+            raise
+        load_fn(state_dict_template, storage_reader=reader)
 
     out: Dict[str, np.ndarray] = {}
     for k, v in state_dict_template.items():

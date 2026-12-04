@@ -184,7 +184,9 @@ class TorchLlamaRunner:
             device_str = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device_str)
         if self.device.type == "cuda":
-            self.dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            # Native BF16 needs Ampere+ (CC >= 8.0). torch.cuda.is_bf16_supported() also returns True for
+            # *emulated* BF16 on e.g. Tesla T4 (CC 7.5), which would silently run inference in slow BF16.
+            self.dtype = torch.bfloat16 if torch.cuda.get_device_capability(self.device)[0] >= 8 else torch.float16
         else:
             self.dtype = torch.float32
 

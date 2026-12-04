@@ -29,6 +29,15 @@ set -euo pipefail
 mkdir -p logs
 
 CONTAINER_IMAGE="${CONTAINER_IMAGE:?Set CONTAINER_IMAGE to your NGC PyTorch .sif path}"
+# NGC container hygiene (same as train/model_config.sh): ignore ~/.local Python 3.12 user packages that would
+# shadow the image's torch, and point Triton at the driver libs mounted by `--nv`.
+export APPTAINERENV_PYTHONNOUSERSITE="${APPTAINERENV_PYTHONNOUSERSITE:-1}"
+export APPTAINERENV_TRITON_LIBCUDA_PATH="${APPTAINERENV_TRITON_LIBCUDA_PATH:-/.singularity.d/libs}"
+# Separate JIT caches: by default Triton (~/.triton/cache) and Inductor ($TMPDIR/torchinductor_$USER) are shared
+# with host-side runs. Modules compiled in the container link against its newer glibc, and a host/Conda run with
+# the same Triton version then loads them and dies ("GLIBC_2.34' not found ... ~/.triton/cache/.../cuda_utils.so").
+export APPTAINERENV_TRITON_CACHE_DIR="${APPTAINERENV_TRITON_CACHE_DIR:-${HOME}/.cache/mykra-ngc/triton}"
+export APPTAINERENV_TORCHINDUCTOR_CACHE_DIR="${APPTAINERENV_TORCHINDUCTOR_CACHE_DIR:-${HOME}/.cache/mykra-ngc/inductor}"
 
 if command -v module >/dev/null 2>&1; then
   module load Apptainer-Tools 2>/dev/null || module load apptainer 2>/dev/null || true

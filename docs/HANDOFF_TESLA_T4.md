@@ -14,9 +14,9 @@ You do **not** need to edit any training scripts for the T4—[train/model_confi
 | Hardware Aspect | Production (A100 40/80 GB, `SM80`) | Tesla T4 Test Mode (`16 GB`, `SM75`) | Handled Automatically? |
 | :--- | :--- | :--- | :--- |
 | **Mixed Precision** | `--bf16` (Ampere Tensor Cores) | **`--fp16`** (Turing FP16 Tensor Cores + dynamic loss scale) | Yes (`PRECISION=auto`) |
-| **Attention / Layers** | `TransformerEngine` + `FlashAttention-2` | **`--transformer-impl local` + PyTorch SDPA (`--attention-backend auto`)** | Yes (`CC < 8.0`) |
+| **Attention / Layers** | `TransformerEngine` + `FlashAttention-2` | **NGC container: `TransformerEngine` layers + `--attention-backend auto` (no FlashAttention-2). Conda (no TE): `--transformer-impl local` + PyTorch SDPA** | Yes (`CC < 8.0`) |
 | **Default Model Size** | `3b` (80 GB) / `350m`–`1b` (40 GB) | **`125m` (`~2.5 GB` VRAM)** or **`350m` (`~8.5 GB` VRAM @ `2k`)** | Yes (`<= 20 GB` VRAM) |
-| **Inference (`eval_mykra.py`)** | `torch.bfloat16` | **`torch.float16`** | Yes (`is_bf16_supported()`) |
+| **Inference (`eval_mykra.py`)** | `torch.bfloat16` | **`torch.float16`** | Yes (compute capability `< 8.0`; `is_bf16_supported()` is also `True` for *emulated* BF16 on a T4) |
 
 > [!NOTE]
 > **What the T4 tests vs. what still awaits an A100:** The T4 validates 100% of data preparation, `.bin`/`.idx` formatting, token masking (`EOD=255`), holdout validation loss, checkpoint save/resume, TensorBoard, and safetensors export/eval. Only final **BF16 FlashAttention-2 throughput (`TFLOP/s/GPU`)** and **40 GB VRAM headroom on `1b`/`3b` at `8k`–`128k`** require an A100 later (via [docs/HANDOFF_SINGLE_A100.md](HANDOFF_SINGLE_A100.md)).
@@ -86,11 +86,14 @@ NODES=1 GPUS_PER_NODE=1 STAGE=pretrain MODEL_SIZE=125m SEQ_LENGTH=2048 PRECISION
 ```
 
 ### 4.2 Ultra-Fast `125m` End-to-End Run (~1 min, ~2.5 GB VRAM on T4) + Resume Test
-Runs 20 steps with live zero-leakage holdout validation at step 10 & 20 and saves `torch_dist` checkpoints:
+Runs 20 steps with live zero-leakage holdout validation at step 10 & 20 and saves `torch_dist` checkpoints. Leg 1 stops at step 10 as if the Slurm walltime ran out (`EXIT_INTERVAL=10` saves `iter_0000010` and exits); Leg 2 resumes from it and finishes steps 11..20.
+
+> [!NOTE]
+> Keep `TRAIN_ITERS` identical in both legs: it sets the cosine LR decay length, and Megatron refuses to resume a checkpoint whose schedule differs (`OptimizerParamScheduler: class input value ... for total number of iterations do not match`).
 
 ```bash
-# Leg 1: Train steps 1..20 and save checkpoints at iter_0000010 & iter_0000020
-MODEL_SIZE=125m SEQ_LENGTH=2048 PRECISION=fp16 TRAIN_ITERS=20 SAVE_INTERVAL=10 EVAL_INTERVAL=10 \
+# Leg 1: Train steps 1..10, save iter_0000010, then exit (simulated walltime stop)
+MODEL_SIZE=125m SEQ_LENGTH=2048 PRECISION=fp16 TRAIN_ITERS=20 SAVE_INTERVAL=10 EVAL_INTERVAL=10 EXIT_INTERVAL=10 \
   MEGATRON_DIR="$PWD/env/Megatron-LM" \
   DATA_PATH_FILE="$PWD/local_prep_benchmark/shards/metagenome_8k_megatron_data_paths.txt" \
   VALID_DATA_PATH="$PWD/ref_db/holdout/shards/val_8k" \
@@ -98,8 +101,8 @@ MODEL_SIZE=125m SEQ_LENGTH=2048 PRECISION=fp16 TRAIN_ITERS=20 SAVE_INTERVAL=10 E
   WORK_DIR="$PWD/local_t4_run/run_125m" \
   bash train/train_local_single_a100.sh
 
-# Leg 2: Verify automatic checkpoint resume from iter_0000020 -> iter_0000025!
-MODEL_SIZE=125m SEQ_LENGTH=2048 PRECISION=fp16 TRAIN_ITERS=25 SAVE_INTERVAL=5 EVAL_INTERVAL=5 \
+# Leg 2: Verify automatic checkpoint resume from iter_0000010 -> iter_0000020 (same TRAIN_ITERS!)
+MODEL_SIZE=125m SEQ_LENGTH=2048 PRECISION=fp16 TRAIN_ITERS=20 SAVE_INTERVAL=10 EVAL_INTERVAL=10 \
   MEGATRON_DIR="$PWD/env/Megatron-LM" \
   DATA_PATH_FILE="$PWD/local_prep_benchmark/shards/metagenome_8k_megatron_data_paths.txt" \
   VALID_DATA_PATH="$PWD/ref_db/holdout/shards/val_8k" \
@@ -145,14 +148,16 @@ python3 eval/eval_mykra.py generate \
 # 3. Run perplexity + zero-shot CDS evaluation on the held-out RefSeq test set:
 python3 eval/eval_mykra.py perplexity \
   --model-dir local_t4_run/exported_125m \
-  --fasta ref_db/holdout/test/soil_bgc.fna.gz \
-  --contrast-fasta ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz \
-  --max-records 20
+  --panel soil_bgc=ref_db/holdout/test/soil_bgc.fna.gz \
+  --panel euk_virus_contrast=ref_db/eukaryotic_viruses/eukaryotic_viruses.fna.gz \
+  --max-records 20 \
+  --output-dir local_t4_run/eval_125m/perplexity
 
 python3 eval/eval_mykra.py zero-shot-cds \
   --model-dir local_t4_run/exported_125m \
   --cds-fasta ref_db/holdout/cds/test_cds.fna.gz \
-  --max-genes 50
+  --max-records 50 \
+  --output-dir local_t4_run/eval_125m/zero_shot_cds
 ```
 
 ---
@@ -160,6 +165,6 @@ python3 eval/eval_mykra.py zero-shot-cds \
 ## T4 Handoff Sign-Off Checklist (5 Quick Confirmations)
 1. **`exclude_all.kidx` ready:** `eukaryotic_viruses.kidx` (`10,417` viral genomes) + `holdout.kidx` (`36` holdout genomes) built and merged cleanly.
 2. **CPU speed & drop rates (`throughput_summary.csv`):** `seq_mb_per_s` without vs. with filter + `% dropped_ref` / `% dropped_similar` on your server CPU.
-3. **Megatron T4 training & resume:** `125m` (and optional `350m`) ran 20 steps, logged `--valid-data-path` validation loss, and resumed cleanly from `iter_0000020` $\rightarrow$ `iter_0000025`.
+3. **Megatron T4 training & resume:** `125m` (and optional `350m`) ran 20 steps, logged `--valid-data-path` validation loss, and resumed cleanly from `iter_0000010` $\rightarrow$ `iter_0000020`.
 4. **TensorBoard:** Loss, validation perplexity, memory, and step-timer curves visible in TensorBoard.
 5. **Export & Eval CLI:** `export_checkpoint.py` produced `model.safetensors`, and `eval_mykra.py` (`generate`, `perplexity`, `zero-shot-cds`) ran end-to-end on the T4 GPU.

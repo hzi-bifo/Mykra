@@ -232,6 +232,8 @@ flowchart LR
 
 **Ziel:** Kompaktes ~6 GiB BF16-Modell für Downstream-Nutzung bereitstellen und Log-Likelihood-/Perplexity-Metriken sowie Sequenz-Embeddings berechnen.
 
+> **Hinweis (Container-Hygiene):** Vor den manuellen `apptainer exec`-Aufrufen unten `export APPTAINERENV_PYTHONNOUSERSITE=1 APPTAINERENV_TRITON_LIBCUDA_PATH=/.singularity.d/libs` setzen. Das verhindert, dass Python-3.12-Pakete aus `~/.local` das PyTorch des Images überdecken, und zeigt Triton die per `--nv` eingebundenen Treiberbibliotheken (der Compat-Pfad des Images existiert unter `apptainer exec` nicht).
+
 1. **Finalen Checkpoint nach HuggingFace `LlamaForCausalLM` (`model.safetensors`, BF16) exportieren:**
    ```bash
    apptainer exec "${PROJECT_DIR}/env/ngc_pytorch_25.02-py3.sif" \

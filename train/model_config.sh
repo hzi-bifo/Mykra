@@ -12,6 +12,7 @@
 #   ASYNC_CKPT=0|1             (default: 0 locally, 1 on JUWELS when USE_FSDP=0 -> non-blocking torch_dist saves)
 #   TENSORBOARD_DIR="..."      (directory for TensorBoard event files: loss, PPL, timers, VRAM, grad/param norms)
 #   WANDB_PROJECT="..."        (optional: Weights & Biases project; uses offline mode on JUWELS compute nodes)
+#   EXIT_INTERVAL=N            (optional: save + exit every N iterations, e.g. for resume tests)
 
 MODEL_SIZE="${MODEL_SIZE:-3b}"
 STAGE="${STAGE:-pretrain}"
@@ -174,7 +175,7 @@ fi
 # Detect precision (PRECISION=auto|bf16|fp16):
 # - Ampere+ GPUs (A100/H100, compute capability >= 8.0) and offline HPC login nodes use BF16 (`--bf16`).
 # - Pre-Ampere GPUs (e.g. Tesla T4 CC 7.5, V100 CC 7.0) lack hardware BF16 & FlashAttention-2,
-#   so PRECISION=auto switches cleanly to `--fp16` + PyTorch SDPA (`--transformer-impl local`).
+#   so PRECISION=auto switches cleanly to `--fp16` (kernel backend chosen below).
 PRECISION="${PRECISION:-auto}"
 if [[ "${PRECISION}" == "bf16" || "${PRECISION}" == "fp16" ]]; then
   EFFECTIVE_PRECISION="${PRECISION}"
@@ -189,20 +190,29 @@ else
 fi
 
 # Auto-detect whether TransformerEngine / Apex / flash_attn are available:
-# - Pre-Ampere (`EFFECTIVE_PRECISION=fp16`, e.g. Tesla T4 SM75) MUST use `--transformer-impl local`
-#   + `--attention-backend auto` because FlashAttention-2 & TransformerEngine require SM80+.
+# - Pre-Ampere (`EFFECTIVE_PRECISION=fp16`, e.g. Tesla T4 SM75) has no FlashAttention-2, so never request
+#   `--attention-backend flash`. TransformerEngine itself works there in FP16 (RMSNorm, LayerNormLinear,
+#   DotProductAttention with backend auto, FusedAdam verified on a Tesla T4 in the NGC 25.02 image), so keep
+#   TE layers whenever TE is present (NGC container). Only without TE (Conda) use Megatron's `local` layers:
+#   with Apex installed (as in the NGC image) those use Apex FusedLayerNorm, which rejects Mykra's RMSNorm
+#   ("(RMSNorm) is not supported in FusedLayerNorm"); without Apex they use PyTorch's RMSNorm.
 # - Inside NGC Apptainer containers on Ampere+ (`CONTAINER_IMAGE` set), all fused CUDA extensions exist.
 # - In bare-host / Conda environments (`setup_conda_local.sh`), fall back cleanly to Megatron's
 #   native PyTorch layers + PyTorch SDPA if `transformer_engine` / `flash_attn` are not installed.
 KERNEL_BACKEND_ARGS=()
 if [[ "${EFFECTIVE_PRECISION}" == "fp16" ]]; then
-  KERNEL_BACKEND_ARGS+=(
-    --transformer-impl local
-    --no-rope-fusion
-    --no-masked-softmax-fusion
-    --no-gradient-accumulation-fusion
-    --attention-backend auto
-  )
+  if [[ -n "${CONTAINER_IMAGE:-}" ]] || python3 -c "import transformer_engine" >/dev/null 2>&1; then
+    KERNEL_BACKEND_ARGS+=(--attention-backend auto)
+  else
+    KERNEL_BACKEND_ARGS+=(
+      --transformer-impl local
+      --no-persist-layer-norm   # PyTorch norm (WrappedTorchNorm, used without Apex) rejects Megatron's default persist_layer_norm=True
+      --no-rope-fusion
+      --no-masked-softmax-fusion
+      --no-gradient-accumulation-fusion
+      --attention-backend auto
+    )
+  fi
 elif [[ -n "${CONTAINER_IMAGE:-}" ]]; then
   KERNEL_BACKEND_ARGS+=(--attention-backend flash)
 else
@@ -211,6 +221,7 @@ else
   else
     KERNEL_BACKEND_ARGS+=(
       --transformer-impl local
+      --no-persist-layer-norm   # PyTorch norm (WrappedTorchNorm, used without Apex) rejects Megatron's default persist_layer_norm=True
       --no-rope-fusion
       --no-masked-softmax-fusion
       --no-gradient-accumulation-fusion
@@ -221,6 +232,33 @@ else
       KERNEL_BACKEND_ARGS+=(--attention-backend auto)
     fi
   fi
+fi
+
+# Megatron-Core core_r0.11.0 + TransformerEngine 2.x (NGC 25.02): with gradient-accumulation fusion, TE adds
+# weight gradients straight into `main_grad` and returns `param.grad = None`, but mcore 0.11's DDP backward hook
+# asserts `param.grad is not None` whenever --overlap-grad-reduce is on, so the first backward pass dies with
+# "param.grad being None is not safe when overlap_grad_reduce is True" (on any GPU, BF16 or FP16).
+# Keep the comm/compute overlap (needed at scale) and disable the fusion instead (small memory-bandwidth cost).
+# Set GRADIENT_ACCUMULATION_FUSION=1 only after upgrading Megatron to a release that accepts TE's None wgrad.
+if [[ "${GRADIENT_ACCUMULATION_FUSION:-0}" != "1" && " ${KERNEL_BACKEND_ARGS[*]} " != *" --no-gradient-accumulation-fusion "* ]]; then
+  KERNEL_BACKEND_ARGS+=(--no-gradient-accumulation-fusion)
+fi
+
+# NGC container hygiene for every `apptainer exec` launched after sourcing this file. These are exported as
+# APPTAINERENV_* so they only apply inside the container:
+# - PYTHONNOUSERSITE=1: Apptainer mounts $HOME, so Python 3.12 user packages in ~/.local/lib/python3.12
+#   (e.g. an old pip-installed torch) would otherwise shadow the image's own torch / numpy.
+# - TRITON_LIBCUDA_PATH: the image's ldconfig cache points Triton at /usr/local/cuda/compat/lib/libcuda.so.1,
+#   which only exists after NVIDIA's entrypoint runs (not under `apptainer exec`). torch.compile in Megatron's
+#   JIT warmup then fails with "libcuda.so cannot found". `--nv` mounts the host driver libs here instead.
+if [[ -n "${CONTAINER_IMAGE:-}" ]]; then
+  export APPTAINERENV_PYTHONNOUSERSITE="${APPTAINERENV_PYTHONNOUSERSITE:-1}"
+  export APPTAINERENV_TRITON_LIBCUDA_PATH="${APPTAINERENV_TRITON_LIBCUDA_PATH:-/.singularity.d/libs}"
+  # Separate JIT caches: by default Triton (~/.triton/cache) and Inductor ($TMPDIR/torchinductor_$USER) are shared
+  # with host-side runs. Modules compiled in the container link against its newer glibc, and a host/Conda run with
+  # the same Triton version then loads them and dies ("GLIBC_2.34' not found ... ~/.triton/cache/.../cuda_utils.so").
+  export APPTAINERENV_TRITON_CACHE_DIR="${APPTAINERENV_TRITON_CACHE_DIR:-${HOME}/.cache/mykra-ngc/triton}"
+  export APPTAINERENV_TORCHINDUCTOR_CACHE_DIR="${APPTAINERENV_TORCHINDUCTOR_CACHE_DIR:-${HOME}/.cache/mykra-ngc/inductor}"
 fi
 
 # ------------------------------------------------------------------------------
@@ -320,17 +358,36 @@ PARALLEL_ARGS=(
   --distributed-timeout-minutes 30
 )
 
+# FP16 dynamic loss scaling: Megatron's default initial scale (2^32) overflows for the first ~16 steps, which are
+# all skipped (no weight update, LR stays 0), so a 20-step smoke test barely trains. Worse, Megatron core_r0.11.0
+# re-enables the --overlap-param-gather forward pre-hooks only after the first non-skipped step but disables them
+# unconditionally at the first evaluation, which then crashes with `KeyError: Float16Module(...)` in
+# `disable_forward_pre_hook` (training.py). Starting at 2^16 avoids both; BF16 does not use loss scaling.
+if [[ "${EFFECTIVE_PRECISION}" == "fp16" ]]; then
+  PARALLEL_ARGS+=(--initial-loss-scale "${INITIAL_LOSS_SCALE:-65536}")
+fi
+
 if [[ "${USE_FSDP}" == "1" ]]; then
   # Note: --overlap-grad-reduce / --overlap-param-gather apply to Megatron DDP, not torch-fsdp2
   PARALLEL_ARGS+=(
     --use-torch-fsdp2
     --ckpt-format torch_dist
   )
-else
+elif [[ -n "${CONTAINER_IMAGE:-}" ]] || python3 -c "import transformer_engine" >/dev/null 2>&1 \
+     || python3 -c "from apex.optimizers import FusedAdam" >/dev/null 2>&1; then
   PARALLEL_ARGS+=(
     --use-distributed-optimizer
     --overlap-grad-reduce
     --overlap-param-gather
+    --ckpt-format torch_dist
+  )
+else
+  # No TE / Apex FusedAdam (e.g. the Conda env from setup_conda_local.sh): Megatron falls back to torch.optim.AdamW,
+  # whose per-parameter `step` state the core_r0.11.0 *distributed* optimizer cannot write in torch_dist format
+  # ("CheckpointingException: Data should be 1D for a flattened ShardedTensor(key='optimizer.state.step...')").
+  # The regular optimizer excludes `step` correctly; on these single-node test setups sharding saves little anyway.
+  PARALLEL_ARGS+=(
+    --overlap-grad-reduce
     --ckpt-format torch_dist
   )
 fi
@@ -352,6 +409,13 @@ TRAIN_ARGS=(
   --exit-signal-handler
   "${RECOMPUTE_ARGS[@]}"
 )
+# Optional: save a checkpoint and exit at every EXIT_INTERVAL iterations (simulates a Slurm walltime stop).
+# Used for resume tests: run once with EXIT_INTERVAL=10, then again without it and the SAME TRAIN_ITERS.
+# (Changing TRAIN_ITERS between runs changes the LR decay length, and Megatron refuses to resume with
+#  "OptimizerParamScheduler: class input value ... for total number of iterations do not match".)
+if [[ -n "${EXIT_INTERVAL:-}" ]]; then
+  TRAIN_ARGS+=(--exit-interval "${EXIT_INTERVAL}")
+fi
 
 LOG_CKPT_ARGS=(
   --log-interval "${LOG_INTERVAL}"
