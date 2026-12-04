@@ -38,7 +38,7 @@ Both configurations train **Mykra-3B** on the same curated **13.58 Tbp** prokary
 
 - **I/O Strategy:** GPU nodes never access small FASTA files. Offline Rust preprocessing packs sequences into large, balanced binary shards (**20–50 GB per `.bin` file**, `uint8` = **1 byte/bp**) read sequentially via read-only `mmap` (~5–15 MB/s global read rate across the job). Sharded `torch_dist` checkpoints (~40 GiB total) are saved asynchronously (`--async-save`) and auto-pruned (`keep_last=3` + milestones, ~130 GB active).
 - **Data Transfers & Scraping:** Bulk inbound transfer via JSC datamovers during the first 2–4 prep days: **~8–10 TB** compressed `.fna.gz` (Configuration A) or **~24–28 TB** (Configuration B). Outbound transfer back to HZI is **<50 GB** (~6 GB BF16 `safetensors` weights per stage + logs). **No web scraping is required** (compute nodes run offline; inputs come from bulk archives).
-- **Storage Quotas:** `$HOME < 5 GB`; `/p/project` **500 GB** (Configuration A) / **1.0 TB** (Configuration B); `/p/scratch` + `/p/largedata` **25 TB** (Configuration A) / **65 TB** (Configuration B) for active `.bin` shards and staged `.gz` batches during the 56-day window.
+- **Storage Requirements:** Total temporary scratch storage stays well **under 100 TB in both scenarios—approximately 45 TB for Configuration A and 90 TB for Configuration B**—to hold the active `.bin` training shards (`1 byte/bp`), rolling checkpoints (~150 GB), and staged `.fna.gz` batches deleted after conversion, alongside **<1 TB** of persistent project storage for containers, code, and final exported model weights.
 
 ---
 
