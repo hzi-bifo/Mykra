@@ -44,7 +44,7 @@ Both configurations train **Mykra-3B** on the same curated **13.58 Tbp** prokary
 
 ## 4. Team & Capabilities
 
-- **Prof. Dr. Alice C. McHardy (HZI):** Leads the Department of Computational Biology of Infection Research, focusing on **machine learning for infection research**, computational metagenomics, pathogen genomics, and international benchmarking (**CAMI**).
+- **Prof. Dr. Alice C. McHardy (HZI):** Leads the Department of Computational Biology of Infection Research, focusing on the **development and application of machine learning methods for infection research**, computational metagenomics, pathogen genomics, and international benchmarking (**CAMI**).
 - **Dr. Philipp C. Münch (HZI):** Coordinates this project, provides scientific and technical guidance throughout model training, and leads downstream biological evaluation.
 - **Dr. Martin Binder (LMU Munich):** Co-leads neural architecture design, model-based hyperparameter optimization, and scaling methodology for genomic deep learning *[@Martin: adjust/expand if needed]*.
 - **Yichen Han (HZI):** Oversees day-to-day execution on JUWELS Booster, including data sharding, Slurm job orchestration, monitoring, and checkpoint management.
